@@ -42,6 +42,6 @@ fmt:  ## auto-format
 	uv run ruff check --fix .
 
 typecheck:  ## mypy
-	uv run mypy api core worker cli eval classifier
+	uv run mypy api core worker cli eval classifier tests
 
 check: lint typecheck test  ## everything CI runs without services

@@ -1,6 +1,6 @@
 # 0010. Caller identity from a verified bearer token, never from the request body
 
-- Status: Proposed (refines the brief's "POST /query with a user identity")
+- Status: Accepted (approved at the Phase 1 checkpoint; refines the brief's "POST /query with a user identity")
 - Date: 2026-12-20
 
 ## Context

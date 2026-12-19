@@ -1,0 +1,201 @@
+"""Persistence for documents, chunks (vectors), jobs, audit and ACL overrides.
+
+`search_candidates` returns ids and scores only; text is loaded afterwards for authorized hits, so
+not even the post-filter path reads restricted text into memory (ARCHITECTURE §6.2).
+A filtered search requires an allowed set; an unfiltered one requires `unfiltered=True` (THREAT_MODEL T12).
+"""
+
+from __future__ import annotations
+
+from collections.abc import Sequence
+from dataclasses import dataclass, replace
+from typing import Protocol
+from uuid import UUID
+
+import numpy as np
+
+from core.embedding import Vector
+from core.types import Candidate, ChunkHit, ChunkRecord, DocumentRecord, RelTuple
+
+
+@dataclass(frozen=True)
+class AuditEntry:
+    user_id: str
+    k: int
+    returned_doc_ids: tuple[UUID, ...]
+    postcheck_dropped: int
+    strategy: str
+    latency_ms: int
+
+
+@dataclass(frozen=True)
+class AclEvent:
+    actor: str
+    action: str
+    subject: str
+    object: str
+    still_has_access: bool
+
+
+class Store(Protocol):
+    # documents
+    async def get_document(self, source: str, source_doc_id: str) -> DocumentRecord | None: ...
+    async def get_document_by_id(self, doc_id: UUID) -> DocumentRecord | None: ...
+    async def list_documents(self, source: str) -> list[DocumentRecord]: ...
+    async def replace_document(self, doc: DocumentRecord, chunks: Sequence[ChunkRecord]) -> None: ...
+    async def set_acl_hash(self, doc_id: UUID, acl_sha256: str) -> None: ...
+    async def mark_deleted(self, doc_id: UUID) -> None: ...
+    async def purge_chunks(self, doc_id: UUID) -> None: ...
+
+    # search
+    async def search_candidates(
+        self,
+        q: Vector,
+        n: int,
+        allowed: Sequence[UUID] | None,
+        *,
+        unfiltered: bool = False,
+        exact: bool = False,
+    ) -> list[Candidate]: ...
+    async def load_hits(self, candidates: Sequence[Candidate]) -> list[ChunkHit]: ...
+
+    # audit / ACL bookkeeping
+    async def insert_audit(self, entry: AuditEntry) -> None: ...
+    async def insert_acl_event(self, event: AclEvent) -> None: ...
+    async def list_overrides(self) -> set[RelTuple]: ...
+    async def add_override(self, t: RelTuple, actor: str) -> None: ...
+    async def remove_overrides(self, ts: Sequence[RelTuple]) -> None: ...
+
+    # jobs
+    async def create_job(self, kind: str, source: str, source_doc_id: str | None, key: str) -> UUID | None:
+        """Record a job. Returns None if an identical job (same idempotency key) is queued or running."""
+        ...
+
+    async def finish_job(self, job_id: UUID, status: str, error: str | None = None) -> None: ...
+
+    async def ping(self) -> None: ...
+
+
+def check_filter_args(allowed: Sequence[UUID] | None, unfiltered: bool) -> None:
+    if allowed is None and not unfiltered:
+        raise ValueError("search without an allowed set requires unfiltered=True (THREAT_MODEL T12)")
+    if allowed is not None and unfiltered:
+        raise ValueError("pass either an allowed set or unfiltered=True, not both")
+
+
+class MemoryStore:
+    """In-memory Store for unit tests. Search is exact cosine similarity."""
+
+    def __init__(self) -> None:
+        self.docs: dict[UUID, DocumentRecord] = {}
+        self.chunks: dict[UUID, list[tuple[UUID, ChunkRecord]]] = {}
+        self.audit: list[AuditEntry] = []
+        self.acl_events: list[AclEvent] = []
+        self.overrides: dict[RelTuple, str] = {}
+        self.jobs: dict[str, tuple[UUID, str]] = {}
+        self._next = 0
+
+    def _uuid(self) -> UUID:
+        self._next += 1
+        return UUID(int=self._next)
+
+    async def get_document(self, source: str, source_doc_id: str) -> DocumentRecord | None:
+        return next((d for d in self.docs.values() if d.source == source and d.source_doc_id == source_doc_id), None)
+
+    async def get_document_by_id(self, doc_id: UUID) -> DocumentRecord | None:
+        return self.docs.get(doc_id)
+
+    async def list_documents(self, source: str) -> list[DocumentRecord]:
+        return [d for d in self.docs.values() if d.source == source]
+
+    async def replace_document(self, doc: DocumentRecord, chunks: Sequence[ChunkRecord]) -> None:
+        self.docs[doc.id] = replace(doc, status="active", chunk_count=len(chunks))
+        self.chunks[doc.id] = [(self._uuid(), c) for c in chunks]
+
+    async def set_acl_hash(self, doc_id: UUID, acl_sha256: str) -> None:
+        self.docs[doc_id] = replace(self.docs[doc_id], acl_sha256=acl_sha256)
+
+    async def mark_deleted(self, doc_id: UUID) -> None:
+        if doc_id in self.docs:
+            self.docs[doc_id] = replace(self.docs[doc_id], status="deleted")
+
+    async def purge_chunks(self, doc_id: UUID) -> None:
+        self.chunks.pop(doc_id, None)
+        if doc_id in self.docs:
+            self.docs[doc_id] = replace(self.docs[doc_id], chunk_count=0)
+
+    async def search_candidates(
+        self,
+        q: Vector,
+        n: int,
+        allowed: Sequence[UUID] | None,
+        *,
+        unfiltered: bool = False,
+        exact: bool = False,
+    ) -> list[Candidate]:
+        check_filter_args(allowed, unfiltered)
+        allowed_set = None if allowed is None else set(allowed)
+        scored: list[Candidate] = []
+        for doc_id, rows in self.chunks.items():
+            if self.docs[doc_id].status != "active":
+                continue
+            if allowed_set is not None and doc_id not in allowed_set:
+                continue
+            for chunk_id, rec in rows:
+                score = float(np.dot(q, np.asarray(rec.embedding, dtype=np.float32)))
+                scored.append(Candidate(chunk_id, doc_id, score))
+        scored.sort(key=lambda c: (-c.score, str(c.chunk_id)))
+        return scored[:n]
+
+    async def load_hits(self, candidates: Sequence[Candidate]) -> list[ChunkHit]:
+        hits: list[ChunkHit] = []
+        for c in candidates:
+            doc = self.docs[c.document_id]
+            if doc.status != "active":
+                continue
+            for chunk_id, rec in self.chunks.get(c.document_id, []):
+                if chunk_id == c.chunk_id:
+                    hits.append(
+                        ChunkHit(
+                            chunk_id=chunk_id,
+                            document_id=doc.id,
+                            title=doc.title,
+                            text=rec.chunk.text,
+                            ordinal=rec.chunk.ordinal,
+                            page=rec.chunk.page,
+                            score=c.score,
+                            injection_score=rec.injection_score,
+                        )
+                    )
+        return hits
+
+    async def insert_audit(self, entry: AuditEntry) -> None:
+        self.audit.append(entry)
+
+    async def insert_acl_event(self, event: AclEvent) -> None:
+        self.acl_events.append(event)
+
+    async def list_overrides(self) -> set[RelTuple]:
+        return set(self.overrides)
+
+    async def add_override(self, t: RelTuple, actor: str) -> None:
+        self.overrides.setdefault(t, actor)
+
+    async def remove_overrides(self, ts: Sequence[RelTuple]) -> None:
+        for t in ts:
+            self.overrides.pop(t, None)
+
+    async def create_job(self, kind: str, source: str, source_doc_id: str | None, key: str) -> UUID | None:
+        if key in self.jobs and self.jobs[key][1] in ("queued", "running"):
+            return None  # an identical job is already in flight
+        job_id = self._uuid()
+        self.jobs[key] = (job_id, "queued")
+        return job_id
+
+    async def finish_job(self, job_id: UUID, status: str, error: str | None = None) -> None:
+        for key, (jid, _) in self.jobs.items():
+            if jid == job_id:
+                self.jobs[key] = (jid, status)
+
+    async def ping(self) -> None:
+        return None

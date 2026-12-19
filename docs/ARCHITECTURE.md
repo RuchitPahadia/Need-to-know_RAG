@@ -101,6 +101,7 @@ CREATE TABLE documents (
     content_sha256   text        NOT NULL,
     acl_sha256       text        NOT NULL,           -- hash of the normalized ACL last written to OpenFGA
     status           text        NOT NULL DEFAULT 'active' CHECK (status IN ('active','deleted')),
+    chunk_count      integer     NOT NULL DEFAULT 0, -- drives the exact-scan vs HNSW choice (§6.3)
     source_modified_at timestamptz,
     indexed_at       timestamptz,
     created_at       timestamptz NOT NULL DEFAULT now(),
@@ -365,23 +366,30 @@ retrieve(user, question, k):
         return []                    # never touch the index
 
     q = embedder.embed_query(question)          # bge query instruction prefix, L2-normalised
-    rows = SQL (one transaction):
-        SET LOCAL hnsw.ef_search = max(100, 2k);
-        SET LOCAL hnsw.iterative_scan = strict_order;
-        SET LOCAL hnsw.max_scan_tuples = 20000;
-        SELECT c.id, c.document_id, c.text, c.ordinal, c.page, d.title,
-               1 - (c.embedding <=> q) AS score
-        FROM chunks c JOIN documents d ON d.id = c.document_id
-        WHERE c.document_id = ANY(:allowed) AND d.status = 'active'
-        ORDER BY c.embedding <=> q
-        LIMIT k;
+    candidates = store.search_candidates(q, k, allowed)   # ids + scores only, never text
+        # adaptive plan, chosen per query from documents.chunk_count:
+        #   sum(chunk_count of allowed) <= EXACT_SCAN_MAX_CHUNKS (20,000):
+        #       exact scan in a MATERIALIZED CTE restricted to the allowed docs -> recall 1.0
+        #   otherwise HNSW, in one transaction:
+        #       set_config('hnsw.ef_search', min(max(100, 2k), 1000), true)
+        #       pgvector >= 0.8: hnsw.iterative_scan = strict_order, max_scan_tuples = 20000
+        #       pgvector <  0.8: if the filtered ANN returns < k rows, re-run as an exact scan
+        #   WHERE c.document_id = ANY(:allowed) AND d.status = 'active'
 
     # gate 2: independent re-check of everything about to leave the process
-    ok = fga.batch_check(user, "viewer", distinct(rows.document_id), consistency=HIGHER_CONSISTENCY)
-    dropped = [r for r in rows if not ok[r.document_id]]
-    if dropped: log.error("postcheck_dropped", n=len(dropped)); metrics.inc(...)   # a bug in gate 1
-    return [r for r in rows if ok[r.document_id]]
+    ok = fga.batch_check(user, "viewer", distinct(candidates.document_id), consistency=HIGHER_CONSISTENCY)
+    dropped = [c for c in candidates if not ok[c.document_id]]
+    if dropped: log.error("postcheck_dropped", n=len(dropped))   # a bug in gate 1, or a mid-request revoke
+    return store.load_hits([c for c in candidates if ok[c.document_id]])   # text loaded only now
 ```
+
+**Candidate-then-load.** Search returns `(chunk_id, document_id, score)` only; chunk text is read by
+`load_hits` after gate 2, and `load_hits` re-checks `status = 'active'`. On the post-filter path this
+means forbidden chunk text is never even read into the process. **Why exact scan first:** with a
+selective filter, HNSW can return fewer than `k` rows (the filter is applied after the graph walk);
+for the small allowed sets typical of v1, an exact scan of a few thousand vectors is both faster and
+exact. `documents.chunk_count` is maintained by `replace_document` / `purge_chunks` so the planner
+choice costs one indexed sum. Integration test `test_exact_and_hnsw_paths_agree` checks both plans.
 
 Why both gates: gate 1 alone trusts the SQL filter, the `ANY` binding and the ListObjects result;
 gate 2 alone has the recall problems of post-filtering. Together, gate 1 provides recall and
@@ -389,7 +397,8 @@ gate 2 provides the guarantee. Gate 2 costs one `BatchCheck` of at most `k` (≤
 
 ### 6.4 Large viewable sets (beyond v1)
 
-When a user can view more than `OPENFGA_LIST_OBJECTS_MAX_RESULTS` (default 1,000; we set 5,000) documents,
+When a user can view more than `OPENFGA_LIST_OBJECTS_MAX_RESULTS` (server default 1,000; we set 5,000, and
+the app setting of the same name must match) documents,
 ListObjects truncates. v1 falls back to post-filtering for those users (still gate-2 checked; the side
 channel matters little for users who can see nearly everything). The scale path (week 6+) is a
 **permission-aware index**: consume OpenFGA's `ReadChanges` stream into a Postgres table of

@@ -57,7 +57,7 @@ default-groups = ["dev"]
 
 # ---------------------------------------------------------------- ruff
 [tool.ruff]
-line-length = 110
+line-length = 120
 target-version = "py311"
 extend-exclude = ["reference", "migrations/versions/*.py.mako"]
 
@@ -101,7 +101,7 @@ module = ["tests.*"]
 disallow_untyped_defs = false
 
 [[tool.mypy.overrides]]
-module = ["fastembed.*", "arq.*", "openfga_sdk.*", "pgvector.*", "fpdf.*", "sentence_transformers.*"]
+module = ["fastembed.*", "arq.*", "openfga_sdk.*", "pgvector.*", "fpdf.*", "sentence_transformers.*", "anthropic.*"]
 ignore_missing_imports = true
 
 # ---------------------------------------------------------------- pytest

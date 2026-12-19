@@ -16,9 +16,7 @@ EMBEDDING_DIM = 384  # must match migrations/versions/0001 (vector(384))
 
 
 class Settings(BaseSettings):
-    model_config = SettingsConfigDict(
-        env_file=(".env", ".env.local"), env_file_encoding="utf-8", extra="ignore"
-    )
+    model_config = SettingsConfigDict(env_file=(".env", ".env.local"), env_file_encoding="utf-8", extra="ignore")
 
     app_env: Literal["dev", "test", "prod"] = "dev"
     log_level: str = "INFO"
@@ -35,6 +33,8 @@ class Settings(BaseSettings):
     openfga_store_id: str | None = None
     openfga_authorization_model_id: str | None = None
     openfga_timeout_s: float = 3.0
+    # Must equal the server's OPENFGA_LIST_OBJECTS_MAX_RESULTS: a result of this size means "possibly truncated".
+    openfga_list_objects_max_results: int = 5000
 
     # --- Auth (ADR-0010) ---
     auth_dev_signing_key: SecretStr | None = None

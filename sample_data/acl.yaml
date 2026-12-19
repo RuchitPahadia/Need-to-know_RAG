@@ -1,0 +1,21 @@
+# Sample ACL manifest for `make seed` (format: core/sources/local.py).
+users: [iris, eli, farah, hana, sam]
+admins: [sam]
+groups:
+  all-staff: ["group:engineering", "group:interns", "group:finance", "group:hr", "user:sam"]
+  engineering: ["user:eli"]
+  interns: ["user:iris"]
+  finance: ["user:farah"]
+  hr: ["user:hana"]
+folders:
+  hr: { viewers: ["group:hr"] }
+  finance: { viewers: ["group:finance"] }
+documents:
+  handbook.md: { viewers: ["user:*"] }
+  wiki/compensation-faq.md: { viewers: ["group:all-staff"] }
+  wiki/team-tips.md: { viewers: ["group:all-staff"] }
+  engineering/onboarding.md: { viewers: ["group:engineering", "group:interns"] }
+  engineering/roadmap-2027.md: { viewers: ["group:engineering"] }
+  hr/salary-bands.md: { viewers: ["user:farah"] }       # plus group:hr via the hr folder
+  hr/layoff-plan.md: { owners: ["user:hana"] }          # folder grants HR; hana also owns it
+  finance/q3-results.pdf: { title: "Q3 Financial Results (unreleased)" }

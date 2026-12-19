@@ -10,8 +10,8 @@ Status is one of: Proposed, Accepted, Superseded by NNNN.
 | [0003](0003-redis-arq-job-queue.md) | Redis + arq for ingestion jobs; job state in Postgres | Accepted |
 | [0004](0004-openfga-rebac.md) | OpenFGA (ReBAC) for document authorization | Accepted |
 | [0005](0005-prefilter-retrieval.md) | Pre-filter retrieval by allowed documents, with a post-check gate | Accepted |
-| [0006](0006-local-embeddings.md) | bge-small-en-v1.5 behind `Embedder`; fastembed (ONNX) runtime | Proposed |
+| [0006](0006-local-embeddings.md) | bge-small-en-v1.5 behind `Embedder`; fastembed (ONNX) runtime | Accepted |
 | [0007](0007-llm-interface-stub-default.md) | `LLM` interface; stub by default, Claude when configured | Accepted |
 | [0008](0008-document-source-interface.md) | `DocumentSource` interface; LocalFolderSource now, Google Drive later | Accepted |
 | [0009](0009-docker-compose-and-ci.md) | Docker compose for infra; GitHub Actions CI with service containers | Accepted |
-| [0010](0010-identity-from-signed-token.md) | Caller identity from a verified bearer token, never the request body | Proposed |
+| [0010](0010-identity-from-signed-token.md) | Caller identity from a verified bearer token, never the request body | Accepted |

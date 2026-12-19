@@ -24,7 +24,7 @@ jobs:
       - run: uv sync --locked
       - run: uv run ruff check .
       - run: uv run ruff format --check .
-      - run: uv run mypy api core worker cli eval classifier
+      - run: uv run mypy api core worker cli eval classifier tests
 
   unit-tests:
     runs-on: ubuntu-latest
@@ -50,6 +50,10 @@ jobs:
           grep " $f\$" checksums.txt | sha256sum -c -
           tar -xzf "$f" fga && sudo mv fga /usr/local/bin/
       - run: fga model test --tests authz/model.fga.yaml
+      - name: model.json is in sync with model.fga
+        run: |
+          fga model transform --file authz/model.fga --output-format json > /tmp/model.json
+          python3 -c "import json,sys; a=json.load(open('/tmp/model.json')); b=json.load(open('authz/model.json')); sys.exit(a!=b)"
 
   integration-tests:
     runs-on: ubuntu-latest

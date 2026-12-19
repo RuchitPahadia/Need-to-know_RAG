@@ -1,0 +1,27 @@
+model
+  schema 1.1
+
+# Need-to-Know RAG authorization model (docs/ARCHITECTURE.md §4).
+# Additive only: access is granted by tuples and revoked by deleting them.
+
+type user
+
+type group
+  relations
+    define member: [user, group#member]
+
+type folder
+  relations
+    define parent: [folder]
+    define owner: [user]
+    define viewer: [user, user:*, group#member] or owner or viewer from parent
+
+type document
+  relations
+    define parent: [folder]
+    define owner: [user]
+    define viewer: [user, user:*, group#member] or owner or viewer from parent
+
+type system
+  relations
+    define admin: [user]

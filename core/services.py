@@ -1,0 +1,96 @@
+"""Wiring: build every service from Settings, or from explicit fakes in tests."""
+
+from __future__ import annotations
+
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from dataclasses import dataclass
+from uuid import UUID
+
+from classifier.heuristic import HeuristicInjectionScorer
+from core.answer import AnswerService
+from core.authz import AuthzClient, OpenFGAAuthz
+from core.config import Settings
+from core.embedding import Embedder, build_embedder
+from core.ingest import IngestService
+from core.llm import LLM, build_llm
+from core.retrieval import Retriever
+from core.revocation import NotFound, RevocationService
+from core.store import Store
+from core.types import DocumentRecord, document_object
+
+
+@dataclass
+class Services:
+    settings: Settings
+    store: Store
+    authz: AuthzClient
+    embedder: Embedder
+    llm: LLM
+    retriever: Retriever
+    answers: AnswerService
+    ingest: IngestService
+    revocation: RevocationService
+
+    async def viewable_document(self, user_id: str, doc_id: UUID) -> DocumentRecord:
+        """A document the user may view, or NotFound: identical for missing and forbidden (THREAT_MODEL T6)."""
+        allowed = await self.authz.batch_check(user_id, "viewer", [document_object(doc_id)])
+        doc = await self.store.get_document_by_id(doc_id)
+        if not allowed.get(document_object(doc_id)) or doc is None or doc.status != "active":
+            raise NotFound("document")
+        return doc
+
+
+def assemble(settings: Settings, store: Store, authz: AuthzClient, embedder: Embedder, llm: LLM) -> Services:
+    retriever = Retriever(
+        store,
+        authz,
+        embedder,
+        strategy=settings.retrieval_strategy,
+        postfilter_multiplier=settings.postfilter_initial_multiplier,
+        postfilter_max_candidates=settings.postfilter_max_candidates,
+    )
+    return Services(
+        settings=settings,
+        store=store,
+        authz=authz,
+        embedder=embedder,
+        llm=llm,
+        retriever=retriever,
+        answers=AnswerService(retriever, llm, store),
+        ingest=IngestService(
+            store,
+            authz,
+            embedder,
+            HeuristicInjectionScorer(),
+            chunk_target_tokens=settings.chunk_target_tokens,
+            chunk_overlap_tokens=settings.chunk_overlap_tokens,
+        ),
+        revocation=RevocationService(store, authz),
+    )
+
+
+@asynccontextmanager
+async def open_services(settings: Settings) -> AsyncIterator[Services]:
+    """Real backends: Postgres + OpenFGA. Requires OPENFGA_STORE_ID / OPENFGA_AUTHORIZATION_MODEL_ID."""
+    from core.store_pg import PgStore
+
+    if not settings.openfga_store_id or not settings.openfga_authorization_model_id:
+        raise RuntimeError("OPENFGA_STORE_ID and OPENFGA_AUTHORIZATION_MODEL_ID must be set (run `nkrag init-authz`)")
+    store = await PgStore.open(
+        settings.database_url,
+        ef_search_min=settings.hnsw_ef_search_min,
+        exact_scan_max_chunks=settings.exact_scan_max_chunks,
+    )
+    authz = OpenFGAAuthz(
+        settings.openfga_api_url,
+        settings.openfga_store_id,
+        settings.openfga_authorization_model_id,
+        timeout_s=settings.openfga_timeout_s,
+        list_max_results=settings.openfga_list_objects_max_results,
+    )
+    try:
+        yield assemble(settings, store, authz, build_embedder(settings), build_llm(settings))
+    finally:
+        await authz.close()
+        await store.close()

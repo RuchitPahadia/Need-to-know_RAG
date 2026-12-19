@@ -1,0 +1,122 @@
+# Standalone tests for authz/model.fga. Run: fga model test --tests authz/model.fga.yaml
+name: need-to-know-rag-model
+model_file: ./model.fga
+
+tuples:
+  # groups, including nesting: managers ⊂ all-staff via group#member
+  - { user: user:hana,  relation: member, object: group:hr }
+  - { user: user:farah, relation: member, object: group:finance }
+  - { user: user:eli,   relation: member, object: group:engineering }
+  - { user: user:iris,  relation: member, object: group:interns }
+  - { user: group:hr#member,          relation: member, object: group:all-staff }
+  - { user: group:finance#member,     relation: member, object: group:all-staff }
+  - { user: group:engineering#member, relation: member, object: group:all-staff }
+  - { user: group:interns#member,     relation: member, object: group:all-staff }
+  - { user: user:farah, relation: member, object: group:managers }
+  # folders: /hr is HR-only, /hr/cases is a subfolder that inherits
+  - { user: group:hr#member, relation: viewer, object: folder:hr }
+  - { user: folder:hr,       relation: parent, object: folder:hr-cases }
+  # documents
+  - { user: user:*,                 relation: viewer, object: document:handbook }
+  - { user: group:all-staff#member, relation: viewer, object: document:pto-policy }
+  - { user: folder:hr,              relation: parent, object: document:salary-bands }
+  - { user: user:farah,             relation: viewer, object: document:salary-bands }
+  - { user: folder:hr-cases,        relation: parent, object: document:case-file }
+  - { user: user:hana,              relation: owner,  object: document:layoff-plan }
+  - { user: user:eli,               relation: viewer, object: document:eli-review }
+  - { user: group:managers#member,  relation: viewer, object: document:hiring-plan }
+  - { user: group:engineering#member, relation: viewer, object: document:roadmap }
+  # nobody: document:orphan has no tuples at all (default deny)
+  - { user: user:sam, relation: admin, object: system:global }
+
+tests:
+  - name: company-wide, group, nested-group and direct grants
+    check:
+      - user: user:iris
+        object: document:handbook
+        assertions: { viewer: true }
+      - user: user:someone-new        # wildcard covers any user
+        object: document:handbook
+        assertions: { viewer: true }
+      - user: user:iris                # interns ⊂ all-staff
+        object: document:pto-policy
+        assertions: { viewer: true }
+      - user: user:farah               # direct grant
+        object: document:salary-bands
+        assertions: { viewer: true }
+      - user: user:eli
+        object: document:roadmap
+        assertions: { viewer: true }
+
+  - name: folder inheritance, including nested folders
+    check:
+      - user: user:hana
+        object: document:salary-bands
+        assertions: { viewer: true }
+      - user: user:hana
+        object: document:case-file
+        assertions: { viewer: true }
+      - user: user:farah               # direct grant on salary bands does not extend to the folder
+        object: document:case-file
+        assertions: { viewer: false }
+
+  - name: restricted documents stay restricted
+    check:
+      - user: user:iris
+        object: document:salary-bands
+        assertions: { viewer: false }
+      - user: user:iris                # being in all-staff does not grant engineering-only docs
+        object: document:roadmap
+        assertions: { viewer: false }
+      - user: user:eli
+        object: document:layoff-plan
+        assertions: { viewer: false }
+      - user: user:hana                # owner implies viewer
+        object: document:layoff-plan
+        assertions: { viewer: true }
+      - user: user:farah               # HR group members other than hana do not see the layoff plan
+        object: document:layoff-plan
+        assertions: { viewer: false }
+      - user: user:hana                # managers-only
+        object: document:hiring-plan
+        assertions: { viewer: false }
+
+  - name: default deny for documents with no tuples
+    check:
+      - user: user:sam
+        object: document:orphan
+        assertions: { viewer: false }
+      - user: user:hana
+        object: document:orphan
+        assertions: { viewer: false }
+
+  - name: admin is not a content superuser
+    check:
+      - user: user:sam
+        object: system:global
+        assertions: { admin: true }
+      - user: user:sam
+        object: document:salary-bands
+        assertions: { viewer: false }
+      - user: user:hana
+        object: system:global
+        assertions: { admin: false }
+
+  - name: list objects per persona
+    list_objects:
+      - user: user:iris
+        type: document
+        assertions:
+          viewer: [document:handbook, document:pto-policy]
+      - user: user:farah
+        type: document
+        assertions:
+          viewer: [document:handbook, document:pto-policy, document:salary-bands, document:hiring-plan]
+      - user: user:hana
+        type: document
+        assertions:
+          viewer: [document:handbook, document:pto-policy, document:salary-bands, document:case-file, document:layoff-plan]
+      - user: user:sam
+        type: document
+        assertions:
+          viewer: [document:handbook]

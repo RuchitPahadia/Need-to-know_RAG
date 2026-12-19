@@ -1,6 +1,6 @@
 # 0006. Local embeddings: bge-small-en-v1.5 behind an `Embedder` interface (fastembed runtime)
 
-- Status: Proposed (runtime choice awaiting owner confirmation)
+- Status: Accepted (approved by the project owner at the Phase 1 checkpoint)
 - Date: 2026-12-20
 
 ## Context
