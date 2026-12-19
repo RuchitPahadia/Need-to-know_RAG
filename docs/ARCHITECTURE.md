@@ -464,9 +464,10 @@ sequenceDiagram
 ```python
 class DocumentSource(Protocol):
     name: str
-    def list_documents(self) -> Iterable[SourceDocumentRef]: ...   # id, version/etag, modified_at
+
+    def list_documents(self) -> Iterable[SourceDocumentRef]: ...  # id, version/etag, modified_at
     def fetch(self, ref: SourceDocumentRef) -> SourceDocument: ...  # bytes, mime, title, AclSpec
-    def principals(self) -> Principals: ...                         # users, groups, memberships
+    def principals(self) -> Principals: ...  # users, groups, memberships
     def changes_since(self, cursor: str | None) -> tuple[list[Change], str]: ...  # incremental sync
 ```
 
@@ -481,18 +482,23 @@ class DocumentSource(Protocol):
 
 ```python
 class Embedder(Protocol):
-    model_name: str; dim: int
+    model_name: str
+    dim: int
+
     def embed_documents(self, texts: Sequence[str]) -> np.ndarray: ...  # (n, dim), L2-normalised
     def embed_query(self, text: str) -> np.ndarray: ...
+
 
 class LLM(Protocol):
     async def answer(self, question: str, sources: Sequence[SourceChunk]) -> DraftAnswer: ...
 
+
 class AuthzClient(Protocol):
-    async def list_viewable_documents(self, user: str) -> ListResult: ...       # ids + truncated flag
+    async def list_viewable_documents(self, user: str) -> ListResult: ...  # ids + truncated flag
     async def batch_check(self, user: str, document_ids: Sequence[UUID]) -> dict[UUID, bool]: ...
     async def write(self, writes: Sequence[Tuple], deletes: Sequence[Tuple]) -> None: ...
     async def check(self, user: str, relation: str, obj: str) -> bool: ...
+
 
 class VectorStore(Protocol):
     async def search(self, q: np.ndarray, k: int, allowed: Sequence[UUID] | None) -> list[ChunkHit]: ...

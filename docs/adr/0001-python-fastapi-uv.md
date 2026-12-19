@@ -9,7 +9,7 @@ a classifier to fine-tune in week 5, an evaluation harness with statistics. The 
 ONNX Runtime, scikit-learn, numpy) is Python-first. The target audience is ML/AI engineering roles.
 
 ## Decision
-- Python ≥ 3.11 (3.11 pinned in `.python-version`), managed with **uv** (`pyproject.toml` + committed `uv.lock`).
+- Python ≥ 3.11 supported, **3.12 pinned** in `.python-version` (numpy ≥ 2.5 requires 3.12), managed with **uv** (`pyproject.toml` + committed `uv.lock`).
 - **FastAPI** + pydantic v2 for the API; async throughout (psycopg 3 async, OpenFGA async SDK).
 - **ruff** (lint + format), **mypy** (`--strict` for `core/`, standard elsewhere), **pytest** (+ pytest-asyncio).
 - One repository, one Python project; top-level packages `api`, `worker`, `core`, `eval`, `classifier`.

@@ -1,0 +1,74 @@
+# Local infrastructure for Need-to-Know RAG (ADR-0009).
+# API and worker run on the host with `uv run` during development.
+# Ports bind to 127.0.0.1 only; credentials below are local-development defaults, not secrets.
+name: nkrag
+
+x-openfga-datastore: &openfga-datastore
+  OPENFGA_DATASTORE_ENGINE: postgres
+  OPENFGA_DATASTORE_URI: postgres://${POSTGRES_USER:-nkrag}:${POSTGRES_PASSWORD:-nkrag}@postgres:5432/openfga?sslmode=disable
+
+services:
+  postgres:
+    image: pgvector/pgvector:1.0.0-pg17
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-nkrag}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-nkrag}
+      POSTGRES_DB: nkrag
+    ports:
+      - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./postgres/init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U $${POSTGRES_USER} -d nkrag && psql -h 127.0.0.1 -U $${POSTGRES_USER} -d openfga -c 'select 1' >/dev/null"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+  redis:
+    image: redis:8.8.6
+    command: ["redis-server", "--appendonly", "yes"]
+    ports:
+      - "127.0.0.1:${REDIS_PORT:-6379}:6379"
+    volumes:
+      - redisdata:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+  openfga-migrate:
+    image: openfga/openfga:v1.23.1
+    command: migrate
+    environment:
+      <<: *openfga-datastore
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  openfga:
+    image: openfga/openfga:v1.23.1
+    command: run
+    environment:
+      <<: *openfga-datastore
+      OPENFGA_PLAYGROUND_ENABLED: "false"
+      OPENFGA_LOG_FORMAT: json
+      OPENFGA_LIST_OBJECTS_MAX_RESULTS: "5000"   # ARCHITECTURE §6.4
+      OPENFGA_LIST_OBJECTS_DEADLINE: 3s
+      OPENFGA_CHECK_QUERY_CACHE_ENABLED: "false" # no permission caching (THREAT_MODEL T2/T8)
+    ports:
+      - "127.0.0.1:${OPENFGA_HTTP_PORT:-8080}:8080"
+      - "127.0.0.1:${OPENFGA_GRPC_PORT:-8081}:8081"
+    depends_on:
+      openfga-migrate:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/grpc_health_probe", "-addr=127.0.0.1:8081"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+volumes:
+  pgdata:
+  redisdata:
