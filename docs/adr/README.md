@@ -15,3 +15,5 @@ Status is one of: Proposed, Accepted, Superseded by NNNN.
 | [0008](0008-document-source-interface.md) | `DocumentSource` interface; LocalFolderSource now, Google Drive later | Accepted |
 | [0009](0009-docker-compose-and-ci.md) | Docker compose for infra; GitHub Actions CI with service containers | Accepted |
 | [0010](0010-identity-from-signed-token.md) | Caller identity from a verified bearer token, never the request body | Accepted |
+| [0011](0011-drive-connector-per-user-oauth.md) | Google Drive connector authenticates per-user via OAuth | Accepted |
+| [0012](0012-llm-answer-step-stub-default-claude-opt-in.md) | LLM answer step stays stub by default; Claude opt-in, unverified this sprint | Accepted |
