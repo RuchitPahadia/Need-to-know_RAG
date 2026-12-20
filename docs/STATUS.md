@@ -1,6 +1,6 @@
 # Status
 
-_Last updated: 2026-12-20, after the eval harness (Phase 4)._
+_Last updated: 2026-12-20, after the README (Phase 5). Weeks 1–2 of `docs/ROADMAP.md` are done._
 
 ## Done
 - **Phase 0:** reference repos cloned read-only under `reference/` (git-ignored). `docs/REUSE.md` maps what to port.
@@ -35,11 +35,14 @@ _Last updated: 2026-12-20, after the eval harness (Phase 4)._
   | Leak-detector sensitivity (authz switched off) | 30 / 30 flagged |
   | Recall@1 / @5 / @10 under filtering | 0.95 / 0.99 / 1.00 |
   | Revocation: next-query enforcement | 25 / 25 (20 direct, 5 group removals) |
-  | Revocation latency p50 / p95 | 42 / 52 ms |
-  | Query latency p50 / p95 (in-process) | 36 / 48 ms |
+  | Revocation latency p50 / p95 | 44 / 51 ms |
+  | Query latency p50 / p95 (in-process) | 40 / 77 ms |
   | Authz oracle agreement (before and after revoke + restore) | 7 / 7 personas |
-  | Side channel (forbidden-only vs unrelated) | p = 0.35, no difference detected |
+  | Side channel (forbidden-only vs unrelated) | p = 0.53, no difference detected |
   | Injection heuristic P / R | 1.00 / 0.71 |
+- **Phase 5:** `README.md` (problem, architecture diagram, eval table, quickstart, status, Drive_Orchestrator lineage);
+  `make seed` now runs `make migrate` first so `make up && make seed && make eval` works on a fresh stack. The README's
+  query snippet was smoke-tested against the local stand-in.
 
 ## Verified locally
 - `ruff check`, `ruff format --check`, `mypy` (strict on `core`, includes `tests`), `uv lock --check`: clean.
@@ -58,8 +61,13 @@ _Last updated: 2026-12-20, after the eval harness (Phase 4)._
   always scans exactly there; the "exact vs HNSW agree" test is only meaningful on pgvector ≥ 0.8).
 
 ## Next
-- Phase 5: README + final STATUS.
-- Then: `docs/FUTURE.md` from a research pass on enhancements.
+- `docs/FUTURE.md`: a research pass on enhancements and new features (in progress).
+- Roadmap week 3: Google Drive connector (`GoogleDriveSource`, Changes API, OAuth + token encryption per REUSE.md).
+- Week 4: switch the answer step to Claude (needs `ANTHROPIC_API_KEY` and the owner's go-ahead), re-run the eval;
+  M8 and the injection cases become meaningful then.
+- Week 5: train the injection classifier (beat P/R 1.00 / 0.71). Week 6: minimal web UI.
+- Owner decisions open: install Docker (to verify `make up`, compose and CI), push to GitHub, Drive auth model
+  (per-user OAuth vs domain-wide delegation), Claude model choice.
 
 ## Known issues
 - Principal sync reads **all** OpenFGA tuples and filters by type, because OpenFGA's Read API rejects a type-only

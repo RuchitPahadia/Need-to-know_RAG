@@ -18,7 +18,7 @@ reset:  ## stop services and delete data volumes
 migrate:  ## apply database migrations
 	uv run nkrag migrate
 
-seed:  ## create the OpenFGA store/model, then ingest sample_data/ (inline)
+seed: migrate  ## migrate, create the OpenFGA store/model, then ingest sample_data/ (inline)
 	uv run nkrag seed
 
 test:  ## unit + invariant tests (no services needed)
