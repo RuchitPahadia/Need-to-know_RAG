@@ -298,7 +298,10 @@ Ordering rules (each covered by a test, THREAT_MODEL T11):
 - **One sync per source** (Postgres advisory lock; `LockBusy` → API 409, CLI exit 1).
 - **One writer per document** (`doc:{source}:{path}` lock). A content job reads the source only after taking the
   lock and re-reads it after embedding, so a job that waited in the queue never applies a stale ACL.
-- **Job rows** (`ingestion_jobs`): key `upsert:{source}:{doc}:{content_sha}:{embedding_model}`; a row that is
+- **Rescoring:** `documents.scorer_fingerprint` (migration 0003) records which injection scorer scored a
+  document's chunks; a sync re-ingests a document whose content is unchanged but whose scorer fingerprint differs
+  (e.g. after setting `INJECTION_MODEL_PATH`). Rows from before 0003 have `''` and are rescored once.
+- **Job rows** (`ingestion_jobs`): key `upsert:{source}:{doc}:{content_sha}:{embedding_model}:{scorer_fingerprint}`; a row that is
   `queued`/`running` blocks duplicates for its lease (`JOB_LEASE_S`, 900 s) and is then reclaimable. Every exit path
   (success, error, cancellation, dispatch failure) finishes the row. See ADR-0003 (amended).
 - **Embedding model** is stored per document; a different model counts as changed content, and search filters on it.

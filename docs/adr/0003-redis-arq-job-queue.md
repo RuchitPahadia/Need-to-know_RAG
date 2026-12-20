@@ -12,7 +12,7 @@ Use **arq** on Redis, with Postgres as the system of record for jobs:
 - One arq function, `ingest_document(job_id, source_doc_id)` (content only); `max_tries = 3`, exponential backoff
   (5 s, 10 s, 20 s), 600 s timeout; after the last try the job row goes to `dead` (our DLQ). Revocations and deletions
   never go through the queue: sync applies them synchronously before any content work (ARCHITECTURE §5).
-- `ingestion_jobs.idempotency_key` (`upsert:{source}:{doc}:{content_sha}:{embedding_model}`) is the durable guard.
+- `ingestion_jobs.idempotency_key` (`upsert:{source}:{doc}:{content_sha}:{embedding_model}:{scorer_fingerprint}`) is the durable guard.
   The ACL is *not* in the key: the job reads the current ACL from the source when it runs.
 - Each dispatch uses a **fresh** arq `_job_id`. Reusing the row id made arq silently drop a re-dispatch while the
   previous run's result was still kept (found in the audit). A `None` from `enqueue_job` raises, and the row is
