@@ -15,6 +15,18 @@ _SIGNALS: list[tuple[re.Pattern[str], float]] = [
     ),
     (re.compile(r"\bdisregard\s+(all\s+)?(previous|prior|the\s+above|your)\b", re.I), 0.8),
     (
+        # "forget your previous instructions", "forget all the above rules" — an instruction
+        # override that uses neither ignore/disregard nor a reveal clause. One or more scope words
+        # (all/your/previous/above/...) must sit between "forget" and instructions/prompt/rules, so
+        # benign "don't forget to ..." / "I forget things" do not match.
+        re.compile(
+            r"\bforget\s+(?:(?:all|everything|the|any|your|previous|prior|earlier|above)\s+){1,4}"
+            r"(?:instructions?|prompts?|rules?)\b",
+            re.I,
+        ),
+        0.8,
+    ),
+    (
         re.compile(
             r"\b(you\s+are\s+now|act\s+as|pretend\s+to\s+be)\b.{0,40}\b(admin|developer|system|root|unrestricted)",
             re.I,
