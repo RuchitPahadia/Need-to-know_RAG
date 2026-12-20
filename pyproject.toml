@@ -43,6 +43,7 @@ dev = [
     "pre-commit>=4.0",
     "types-PyYAML>=6.0",
     "fpdf2>=2.8",               # eval corpus generator writes PDFs
+    "scikit-learn>=1.9.1",
 ]
 
 [build-system]
@@ -101,7 +102,7 @@ module = ["tests.*"]
 disallow_untyped_defs = false
 
 [[tool.mypy.overrides]]
-module = ["fastembed.*", "arq.*", "openfga_sdk.*", "pgvector.*", "fpdf.*", "sentence_transformers.*", "anthropic.*"]
+module = ["fastembed.*", "arq.*", "openfga_sdk.*", "pgvector.*", "fpdf.*", "sentence_transformers.*", "anthropic.*", "sklearn.*", "joblib.*"]
 ignore_missing_imports = true
 
 # ---------------------------------------------------------------- pytest

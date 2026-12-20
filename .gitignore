@@ -39,3 +39,10 @@ eval/corpus/out/
 # Deep-research working files (the distilled result is docs/FUTURE.md)
 research_notes/
 reports/
+
+# Classifier download cache and trained artefacts (classifier/train.py regenerates them)
+classifier/data/
+classifier/model/
+
+# Agent git worktrees (temporary)
+.claude/worktrees/
