@@ -22,6 +22,10 @@ type document
     define owner: [user]
     define viewer: [user, user:*, group#member] or owner or viewer from parent
 
+# system:global holds the active-user list and the admins. The API rejects any token whose user is not
+# active, so removing someone from the source's user list offboards them everywhere, including from
+# company-wide (user:*) documents, which match any user id.
 type system
   relations
-    define admin: [user]
+    define active: [user]
+    define admin: [user] and active

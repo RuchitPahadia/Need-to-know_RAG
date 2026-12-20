@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from uuid import UUID
 
-from fastapi import APIRouter, HTTPException, Request, Response, status
+from fastapi import APIRouter, HTTPException, Request, status
 
 from api.deps import ServicesDep, UserDep
 from api.schemas import (
@@ -20,7 +20,9 @@ from api.schemas import (
     SyncResponse,
 )
 from core.revocation import NotAdmin, NotFound, RevokeResult
+from core.sources.base import AclValidationError, SourceUnavailable
 from core.sources.local import LocalFolderSource
+from core.store import LockBusy
 from core.tokens import mint
 
 router = APIRouter()
@@ -37,16 +39,19 @@ async def healthz() -> dict[str, str]:
 
 
 @router.get("/readyz")
-async def readyz(services: ServicesDep) -> dict[str, str]:
+async def readyz(services: ServicesDep, request: Request) -> dict[str, str]:
     await services.store.ping()
     await services.authz.ping()
+    dispatcher = getattr(request.app.state, "dispatcher", None)
+    if dispatcher is not None:
+        await dispatcher.ping()
     return {"status": "ready"}
 
 
 @router.post("/query", response_model=QueryResponse)
-async def query(body: QueryRequest, user: UserDep, services: ServicesDep, response: Response) -> QueryResponse:
+async def query(body: QueryRequest, user: UserDep, services: ServicesDep) -> QueryResponse:
+    # No Server-Timing header: exact server latency sharpens timing side channels (audit privacy#2).
     result = await services.answers.answer(user, body.question, body.k)
-    response.headers["Server-Timing"] = f"app;dur={result.latency_ms}"
     return QueryResponse(
         query_id=result.query_id,
         answer=result.answer,
@@ -93,22 +98,37 @@ async def remove_group_member(body: RemoveGroupMemberRequest, user: UserDep, ser
 @admin.post("/sync", response_model=SyncResponse)
 async def sync(user: UserDep, services: ServicesDep, request: Request) -> SyncResponse:
     try:
-        await services.revocation.require_admin(user)
+        await services.revocation.require_admin(user, "sync")
     except NotAdmin:
         raise FORBIDDEN from None
+    source = LocalFolderSource(
+        services.settings.local_source_root, max_document_bytes=services.settings.max_document_bytes
+    )
+    await services.revocation.audit(user, "sync", f"source:{source.name}")
     dispatcher = getattr(request.app.state, "dispatcher", None)
-    report = await services.ingest.sync(LocalFolderSource(services.settings.local_source_root), dispatcher)
+    try:
+        report = await services.ingest.sync(source, dispatcher)
+    except LockBusy:
+        raise HTTPException(status.HTTP_409_CONFLICT, "A sync of this source is already running") from None
+    except (AclValidationError, SourceUnavailable):
+        # Nothing was changed. Detail goes to the operator log, not the response.
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_ENTITY, "The source is invalid; nothing was changed"
+        ) from None
     return SyncResponse(
         upserted=len(report.upserted),
+        acl_updated=len(report.acl_updated),
         unchanged=len(report.unchanged),
         deleted=len(report.deleted),
-        failed=report.failed,
+        in_flight=len(report.in_flight),
+        failed=len(report.failed),
+        warnings=len(report.warnings),
     )
 
 
 @dev.post("/token", response_model=DevTokenResponse)
 async def dev_token(body: DevTokenRequest, services: ServicesDep) -> DevTokenResponse:
-    """Mint a dev token. This route is only mounted when APP_ENV=dev (THREAT_MODEL T10)."""
+    """Mint a dev token. Only mounted when APP_ENV=dev (THREAT_MODEL T10)."""
     try:
         return DevTokenResponse(access_token=mint(body.user_id, services.settings))
     except ValueError:

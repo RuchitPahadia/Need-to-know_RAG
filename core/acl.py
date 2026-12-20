@@ -25,7 +25,7 @@ def document_tuples(doc_id: UUID, acl: AclSpec) -> set[RelTuple]:
 
 
 def principal_tuples(p: Principals) -> set[RelTuple]:
-    """Tuples for groups, folders and admins (everything except documents)."""
+    """Tuples for groups, folders, active users and admins (everything except documents)."""
     tuples: set[RelTuple] = set()
     for group, members in p.groups.items():
         tuples |= {RelTuple(m, "member", f"group:{group}") for m in members}
@@ -34,6 +34,7 @@ def principal_tuples(p: Principals) -> set[RelTuple]:
         tuples |= {RelTuple(o, "owner", folder.object) for o in folder.owners}
         if folder.parent:
             tuples.add(RelTuple(folder.parent, "parent", folder.object))
+    tuples |= {RelTuple(f"user:{u}", "active", ADMIN_OBJECT) for u in p.users}
     tuples |= {RelTuple(f"user:{a}", "admin", ADMIN_OBJECT) for a in p.admins}
     return tuples
 

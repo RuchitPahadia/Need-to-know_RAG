@@ -44,6 +44,8 @@ class Retriever:
         self.store = store
         self.authz = authz
         self.embedder = embedder
+        if postfilter_multiplier < 2:
+            raise ValueError("postfilter_multiplier must be >= 2, or the deepening loop cannot terminate")
         self.strategy = strategy
         self.mult = postfilter_multiplier
         self.max_candidates = postfilter_max_candidates
@@ -66,7 +68,7 @@ class Retriever:
             return RetrievalResult(hits=[], strategy="prefilter")
 
         q = await self._embed(question)
-        candidates = await self.store.search_candidates(q, k, sorted(viewable.ids))
+        candidates = await self.store.search_candidates(q, k, sorted(viewable.ids), model=self.embedder.model_name)
         hits, dropped = await self._gate2(user_id, candidates)
         return RetrievalResult(hits=hits, strategy="prefilter", postcheck_dropped=dropped)
 
@@ -74,19 +76,19 @@ class Retriever:
         return await asyncio.to_thread(self.embedder.embed_query, question)
 
     async def _postfilter(self, user_id: str, q: Vector, k: int) -> RetrievalResult:
-        n = k * self.mult
+        n = min(k * self.mult, max(self.max_candidates, k))  # the cap is a hard cap (audit config#6)
         while True:
-            candidates = await self.store.search_candidates(q, n, None, unfiltered=True)
+            candidates = await self.store.search_candidates(q, n, None, unfiltered=True, model=self.embedder.model_name)
             allowed = await self.authz.batch_check(
                 user_id, "viewer", [document_object(c.document_id) for c in candidates]
             )
             kept = [c for c in candidates if allowed.get(document_object(c.document_id), False)]
-            exhausted = len(candidates) < n or n >= self.max_candidates
+            exhausted = len(candidates) < n or n >= max(self.max_candidates, k)
             if len(kept) >= k or exhausted:
                 # Text is loaded only for candidates that passed the check.
                 hits, dropped = await self._gate2(user_id, kept[:k])
                 return RetrievalResult(hits=hits, strategy="postfilter", postcheck_dropped=dropped)
-            n = min(n * self.mult, self.max_candidates)
+            n = min(n * self.mult, max(self.max_candidates, k))
 
     async def _gate2(self, user_id: str, candidates: Sequence[Candidate]) -> tuple[list[ChunkHit], int]:
         if not candidates:

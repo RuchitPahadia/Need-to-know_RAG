@@ -58,6 +58,7 @@ class OpenFGAAuthz:
         list_max_results: int = 5000,
     ) -> None:
         from openfga_sdk.client import ClientConfiguration, OpenFgaClient
+        from openfga_sdk.configuration import RetryParams
 
         self._list_max = list_max_results
         self._client = OpenFgaClient(
@@ -65,7 +66,9 @@ class OpenFGAAuthz:
                 api_url=api_url,
                 store_id=store_id,
                 authorization_model_id=model_id,
-                timeout_millisec=int(timeout_s * 1000),
+                timeout_millisec=max(1, int(timeout_s * 1000)),
+                # One retry at most: the default retries multiplied the fail-closed latency (audit robustness#9).
+                retry_params=cast(Any, RetryParams)(max_retry=1, min_wait_in_ms=50, max_wait_in_sec=1),
             )
         )
 
@@ -184,6 +187,39 @@ class OpenFGAAuthz:
             raise AuthzUnavailable("openfga unreachable") from exc
 
 
+# Allowed (object type, relation) -> allowed subject forms, mirroring the type restrictions in authz/model.fga.
+# Real OpenFGA rejects other tuples; so does the fake, so a test cannot pass on a tuple production refuses.
+_ALLOWED_SUBJECTS: dict[tuple[str, str], tuple[str, ...]] = {
+    ("group", "member"): ("user:", "group#member"),
+    ("folder", "parent"): ("folder:",),
+    ("folder", "owner"): ("user:",),
+    ("folder", "viewer"): ("user:", "user:*", "group#member"),
+    ("document", "parent"): ("folder:",),
+    ("document", "owner"): ("user:",),
+    ("document", "viewer"): ("user:", "user:*", "group#member"),
+    ("system", "active"): ("user:",),
+    ("system", "admin"): ("user:",),
+}
+RESOLUTION_DEPTH = 25  # OpenFGA's default resolve-node limit
+
+
+def _subject_form(user: str) -> str:
+    if user == "user:*":
+        return "user:*"
+    if user.startswith("group:") and user.endswith("#member"):
+        return "group#member"
+    return user.split(":", 1)[0] + ":"
+
+
+def validate_tuple(t: RelTuple) -> bool:
+    kind = t.object.split(":", 1)[0]
+    allowed = _ALLOWED_SUBJECTS.get((kind, t.relation))
+    form = _subject_form(t.user)
+    if allowed is None or form not in allowed:
+        return False
+    return not (form == "user:" and t.user == "user:*")
+
+
 class InMemoryAuthz:
     """Test double implementing the same semantics as authz/model.fga (checked against it in tests)."""
 
@@ -196,9 +232,15 @@ class InMemoryAuthz:
         if self.fail:
             raise AuthzUnavailable("simulated outage")
 
+    @staticmethod
+    def _depth(seen: frozenset[str]) -> None:
+        if len(seen) >= RESOLUTION_DEPTH:
+            raise AuthzUnavailable("resolution depth exceeded")  # OpenFGA errors out; callers fail closed
+
     def _member(self, subject: str, group_obj: str, seen: frozenset[str]) -> bool:
         if group_obj in seen:
             return False
+        self._depth(seen)
         for t in self.tuples:
             if t.object == group_obj and t.relation == "member" and self._matches(t.user, subject, seen | {group_obj}):
                 return True
@@ -216,6 +258,7 @@ class InMemoryAuthz:
     def _viewer(self, subject: str, obj: str, seen: frozenset[str]) -> bool:
         if obj in seen:
             return False
+        self._depth(seen)
         for t in self.tuples:
             if t.object != obj:
                 continue
@@ -232,7 +275,10 @@ class InMemoryAuthz:
             return self._viewer(subject, obj, frozenset())
         if relation == "member":
             return self._member(subject, obj, frozenset())
-        return any(t.object == obj and t.relation == relation and t.user == subject for t in self.tuples)
+        direct = any(t.object == obj and t.relation == relation and t.user == subject for t in self.tuples)
+        if relation == "admin":  # define admin: [user] and active
+            return direct and self._check(subject, "active", obj)
+        return direct
 
     async def list_viewable_documents(self, user_id: str) -> ViewableDocuments:
         self._guard()
@@ -245,7 +291,13 @@ class InMemoryAuthz:
 
     async def batch_check(self, user_id: str, relation: str, objects: Sequence[str]) -> dict[str, bool]:
         self._guard()
-        return {o: self._check(user_subject(user_id), relation, o) for o in objects}
+        out: dict[str, bool] = {}
+        for o in objects:
+            try:
+                out[o] = self._check(user_subject(user_id), relation, o)
+            except AuthzUnavailable:
+                out[o] = False  # per-item error: fail closed, as OpenFGAAuthz does
+        return out
 
     async def check(self, subject: str, relation: str, obj: str) -> bool:
         self._guard()
@@ -259,6 +311,9 @@ class InMemoryAuthz:
 
     async def write(self, *, writes: Sequence[RelTuple] = (), deletes: Sequence[RelTuple] = ()) -> None:
         self._guard()
+        bad = [t for t in writes if not validate_tuple(t)]
+        if bad:
+            raise AuthzUnavailable(f"write rejected: {len(bad)} tuple(s) not allowed by the model")
         self.tuples -= set(deletes)
         self.tuples |= set(writes)
 

@@ -12,7 +12,7 @@ _ID_RE = re.compile(r"^[a-z0-9][a-z0-9._@-]{0,127}$")
 
 
 def valid_id(value: str) -> bool:
-    return bool(_ID_RE.match(value))
+    return _ID_RE.fullmatch(value) is not None  # fullmatch: "$" would accept a trailing newline
 
 
 @dataclass(frozen=True, order=True)
@@ -103,6 +103,7 @@ class DocumentRecord:
     acl_sha256: str
     status: str = "active"
     chunk_count: int = 0
+    embedding_model: str = ""
 
 
 @dataclass(frozen=True)

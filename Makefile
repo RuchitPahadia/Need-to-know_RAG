@@ -7,7 +7,7 @@ help:  ## list targets
 	@grep -E '^[a-z-]+:.*##' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  %-18s %s\n", $$1, $$2}'
 
 up:  ## start Postgres+pgvector, Redis, OpenFGA and wait until healthy
-	$(COMPOSE) up -d --wait
+	$(COMPOSE) up -d --wait postgres redis openfga  # not the one-shot openfga-migrate: --wait fails on an exited container
 
 down:  ## stop services (keeps data volumes)
 	$(COMPOSE) down

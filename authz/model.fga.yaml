@@ -28,6 +28,9 @@ tuples:
   - { user: group:engineering#member, relation: viewer, object: document:roadmap }
   # nobody: document:orphan has no tuples at all (default deny)
   - { user: user:sam, relation: admin, object: system:global }
+  - { user: user:sam,   relation: active, object: system:global }
+  - { user: user:iris,  relation: active, object: system:global }
+  - { user: user:leo,   relation: admin,  object: system:global }   # stale admin tuple, leo was offboarded
 
 tests:
   - name: company-wide, group, nested-group and direct grants
@@ -120,3 +123,18 @@ tests:
         type: document
         assertions:
           viewer: [document:handbook]
+
+  - name: active users and admins (admin requires active)
+    check:
+      - user: user:sam
+        object: system:global
+        assertions: { active: true, admin: true }
+      - user: user:iris
+        object: system:global
+        assertions: { active: true, admin: false }
+      - user: user:leo                 # admin tuple without active: not an admin
+        object: system:global
+        assertions: { active: false, admin: false }
+      - user: user:ghost
+        object: system:global
+        assertions: { active: false, admin: false }

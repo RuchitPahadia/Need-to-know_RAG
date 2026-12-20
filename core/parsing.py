@@ -15,8 +15,15 @@ SUPPORTED_MIME = {
 }
 
 
+MAX_PDF_PAGES = 2_000
+
+
 class UnsupportedDocument(Exception):
     """The document type is not supported, or the file could not be parsed. Message never includes content."""
+
+
+class DocumentTooLarge(UnsupportedDocument):
+    """The document exceeds a configured size or page limit."""
 
 
 def mime_for(path: str) -> str:
@@ -30,7 +37,7 @@ def mime_for(path: str) -> str:
 def parse(data: bytes, mime_type: str) -> ParsedText:
     if mime_type in ("text/plain", "text/markdown"):
         try:
-            text = data.decode("utf-8")
+            text = data.decode("utf-8-sig")  # -sig: a UTF-8 BOM is not part of the text
         except UnicodeDecodeError as exc:
             raise UnsupportedDocument("text file is not valid UTF-8") from exc
         return ParsedText(text=_normalise_ws(text))
@@ -41,10 +48,11 @@ def parse(data: bytes, mime_type: str) -> ParsedText:
 
 def _parse_pdf(data: bytes) -> ParsedText:
     from pypdf import PdfReader
-    from pypdf.errors import PdfReadError
 
     try:
         reader = PdfReader(io.BytesIO(data))
+        if len(reader.pages) > MAX_PDF_PAGES:
+            raise DocumentTooLarge(f"PDF has {len(reader.pages)} pages; the limit is {MAX_PDF_PAGES}")
         parts: list[str] = []
         page_starts: list[tuple[int, int]] = []
         offset = 0
@@ -58,11 +66,15 @@ def _parse_pdf(data: bytes) -> ParsedText:
             page_starts.append((offset, number))
             parts.append(page_text)
             offset += len(page_text)
-    except (PdfReadError, ValueError, KeyError) as exc:
+    except DocumentTooLarge:
+        raise
+    except Exception as exc:  # pypdf raises many types on hostile input; all mean "cannot parse"
         raise UnsupportedDocument(f"could not parse PDF ({type(exc).__name__})") from exc
     return ParsedText(text="".join(parts), page_starts=tuple(page_starts))
 
 
 def _normalise_ws(text: str) -> str:
+    # NUL is not storable in Postgres text and never meaningful in a document.
+    text = text.replace("\x00", "")
     lines = [line.rstrip() for line in text.replace("\r\n", "\n").replace("\r", "\n").split("\n")]
     return "\n".join(lines).strip()

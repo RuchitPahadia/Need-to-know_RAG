@@ -1,16 +1,21 @@
 """PostgreSQL + pgvector implementation of `Store` (ADR-0002).
 
 Filtered search picks one of two plans (ARCHITECTURE §6.3):
-- the allowed documents hold ≤ `exact_scan_max_chunks` chunks → exact scan over just those chunks
-  (a MATERIALIZED CTE keeps the planner off the HNSW index). Recall is 1.0, cost is small.
-- otherwise → HNSW with `ef_search` raised per transaction and, on pgvector ≥ 0.8, iterative scans so
-  filtered queries keep walking the graph until `n` rows pass. On older pgvector a short result
-  falls back to the exact plan rather than silently returning fewer rows.
+- the allowed documents hold ≤ `exact_scan_max_chunks` chunks, or pgvector < 0.8 → exact scan over just
+  the allowed chunks (a MATERIALIZED CTE keeps the planner off the HNSW index). Recall is 1.0 and the
+  work does not depend on documents the user cannot see.
+- otherwise (pgvector ≥ 0.8) → HNSW with `ef_search` raised per transaction and iterative scans, so the
+  graph walk continues until `n` rows pass the filter; a still-short result falls back to exact. That
+  fallback's cost depends on forbidden neighbours: a residual timing channel, THREAT_MODEL T6.
+Search statements are never server-side prepared: a cached generic plan could pin one plan choice per
+pooled connection (audit concurrent-query-isolation).
 """
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+import hashlib
+from collections.abc import AsyncIterator, Sequence
+from contextlib import asynccontextmanager
 from typing import Any
 from uuid import UUID
 
@@ -20,12 +25,14 @@ from psycopg_pool import AsyncConnectionPool
 
 from core.embedding import Vector
 from core.logging import get_logger
-from core.store import AclEvent, AuditEntry, check_filter_args
+from core.store import DEFAULT_JOB_LEASE_S, AclEvent, AuditEntry, LockBusy, check_filter_args
 from core.types import Candidate, ChunkHit, ChunkRecord, DocumentRecord, RelTuple
 
 log = get_logger(__name__)
 
-_DOC_COLUMNS = "id, source, source_doc_id, title, mime_type, content_sha256, acl_sha256, status, chunk_count"
+_DOC_COLUMNS = (
+    "id, source, source_doc_id, title, mime_type, content_sha256, acl_sha256, status, chunk_count, embedding_model"
+)
 _HNSW_EF_SEARCH_MAX = 1000  # pgvector's upper bound
 
 
@@ -47,9 +54,24 @@ class PgStore:
         self.iterative_scan = False
 
     @classmethod
-    async def open(cls, dsn: str, *, ef_search_min: int = 100, exact_scan_max_chunks: int = 20_000) -> PgStore:
+    async def open(
+        cls,
+        dsn: str,
+        *,
+        ef_search_min: int = 100,
+        exact_scan_max_chunks: int = 20_000,
+        statement_timeout_ms: int = 10_000,
+        pool_timeout_s: float = 5.0,
+        max_size: int = 10,
+    ) -> PgStore:
         pool: AsyncConnectionPool[Any] = AsyncConnectionPool(
-            dsn, min_size=1, max_size=10, configure=_configure, open=False
+            dsn,
+            min_size=1,
+            max_size=max_size,
+            timeout=pool_timeout_s,  # checkout deadline: fail fast (503) instead of hanging when Postgres is down
+            kwargs={"options": f"-c statement_timeout={int(statement_timeout_ms)}"},
+            configure=_configure,
+            open=False,
         )
         await pool.open(wait=True, timeout=10)
         store = cls(pool, ef_search_min=ef_search_min, exact_scan_max_chunks=exact_scan_max_chunks)
@@ -90,12 +112,13 @@ class PgStore:
             await conn.execute(
                 """
                 INSERT INTO documents (id, source, source_doc_id, title, mime_type, content_sha256,
-                                       acl_sha256, status, chunk_count, indexed_at)
-                VALUES (%s, %s, %s, %s, %s, %s, %s, 'active', %s, now())
+                                       acl_sha256, status, chunk_count, embedding_model, indexed_at)
+                VALUES (%s, %s, %s, %s, %s, %s, %s, 'active', %s, %s, now())
                 ON CONFLICT (id) DO UPDATE SET
                     title = EXCLUDED.title, mime_type = EXCLUDED.mime_type,
                     content_sha256 = EXCLUDED.content_sha256, status = 'active',
-                    chunk_count = EXCLUDED.chunk_count, indexed_at = now(), updated_at = now()
+                    chunk_count = EXCLUDED.chunk_count, embedding_model = EXCLUDED.embedding_model,
+                    indexed_at = now(), updated_at = now()
                 """,
                 (
                     doc.id,
@@ -106,6 +129,7 @@ class PgStore:
                     doc.content_sha256,
                     doc.acl_sha256,
                     len(chunks),
+                    doc.embedding_model,
                 ),
             )
             await conn.execute("DELETE FROM chunks WHERE document_id = %s", (doc.id,))
@@ -157,31 +181,35 @@ class PgStore:
         *,
         unfiltered: bool = False,
         exact: bool = False,
+        model: str | None = None,
     ) -> list[Candidate]:
         check_filter_args(allowed, unfiltered)
         if allowed is not None and not allowed:
             return []
         qv = _vec(q)
         async with self._pool.connection() as conn, conn.transaction():
+            if not self.iterative_scan:
+                exact = True  # never a conditional fallback whose cost depends on forbidden data
             if not exact and allowed is not None:
                 cur = await conn.execute(
                     "SELECT coalesce(sum(chunk_count), 0) FROM documents WHERE id = ANY(%s) AND status = 'active'",
                     (list(allowed),),
+                    prepare=False,
                 )
                 row = await cur.fetchone()
                 exact = int(row[0] if row else 0) <= self._exact_max
             if exact:
-                return await self._exact(conn, qv, n, allowed)
-            rows = await self._ann(conn, qv, n, allowed)
-            if len(rows) < n and not self.iterative_scan:
-                log.warning("ann_short_result_fallback_exact", got=len(rows), wanted=n)
-                return await self._exact(conn, qv, n, allowed)
+                return await self._exact(conn, qv, n, allowed, model)
+            rows = await self._ann(conn, qv, n, allowed, model)
+            if len(rows) < n:
+                log.info("ann_short_result_fallback_exact", got=len(rows), wanted=n)
+                return await self._exact(conn, qv, n, allowed, model)
             return rows
 
     async def _exact(
-        self, conn: AsyncConnection[Any], qv: Any, n: int, allowed: Sequence[UUID] | None
+        self, conn: AsyncConnection[Any], qv: Any, n: int, allowed: Sequence[UUID] | None, model: str | None
     ) -> list[Candidate]:
-        where, params = _filter_sql(allowed)
+        where, params = _filter_sql(allowed, model)
         cur = await conn.cursor(row_factory=tuple_row).execute(
             f"""
             WITH scoped AS MATERIALIZED (
@@ -193,18 +221,19 @@ class PgStore:
             FROM scoped ORDER BY embedding <=> %s, id LIMIT %s
             """,
             (*params, qv, qv, n),
+            prepare=False,
         )
         return [Candidate(r[0], r[1], float(r[2])) for r in await cur.fetchall()]
 
     async def _ann(
-        self, conn: AsyncConnection[Any], qv: Any, n: int, allowed: Sequence[UUID] | None
+        self, conn: AsyncConnection[Any], qv: Any, n: int, allowed: Sequence[UUID] | None, model: str | None
     ) -> list[Candidate]:
         ef = min(max(self._ef_min, 2 * n), _HNSW_EF_SEARCH_MAX)
         await conn.execute("SELECT set_config('hnsw.ef_search', %s, true)", (str(ef),))
         if self.iterative_scan:
             await conn.execute("SELECT set_config('hnsw.iterative_scan', 'strict_order', true)")
             await conn.execute("SELECT set_config('hnsw.max_scan_tuples', '20000', true)")
-        where, params = _filter_sql(allowed)
+        where, params = _filter_sql(allowed, model)
         cur = await conn.cursor(row_factory=tuple_row).execute(
             f"""
             SELECT c.id, c.document_id, 1 - (c.embedding <=> %s) AS score
@@ -213,6 +242,7 @@ class PgStore:
             ORDER BY c.embedding <=> %s LIMIT %s
             """,
             (qv, *params, qv, n),
+            prepare=False,
         )
         return [Candidate(r[0], r[1], float(r[2])) for r in await cur.fetchall()]
 
@@ -282,8 +312,26 @@ class PgStore:
                 [(t.user, t.relation, t.object) for t in ts],
             )
 
+    # ------------------------------------------------------------------ locks
+    @asynccontextmanager
+    async def lock(self, name: str, *, wait: bool = True) -> AsyncIterator[None]:
+        """Transaction-scoped advisory lock: released when the transaction ends, even if the holder dies
+        or the connection goes back to the pool mid-error (the pool rolls it back)."""
+        async with self._pool.connection() as conn, conn.transaction():
+            key = _lock_key(name)
+            if wait:
+                await conn.execute("SET LOCAL statement_timeout = 0")  # waiting for a lock is not a slow query
+                await conn.execute("SELECT pg_advisory_xact_lock(%s)", (key,))
+            else:
+                row = await (await conn.execute("SELECT pg_try_advisory_xact_lock(%s)", (key,))).fetchone()
+                if not row or not row[0]:
+                    raise LockBusy(name)
+            yield
+
     # ------------------------------------------------------------------ jobs
-    async def create_job(self, kind: str, source: str, source_doc_id: str | None, key: str) -> UUID | None:
+    async def create_job(
+        self, kind: str, source: str, source_doc_id: str | None, key: str, *, lease_s: int = DEFAULT_JOB_LEASE_S
+    ) -> UUID | None:
         async with self._pool.connection() as conn:
             cur = await conn.execute(
                 """
@@ -292,12 +340,20 @@ class PgStore:
                 ON CONFLICT (idempotency_key) DO UPDATE SET
                     status = 'queued', last_error = NULL, created_at = now(), started_at = NULL, finished_at = NULL
                 WHERE ingestion_jobs.status NOT IN ('queued', 'running')
+                   OR coalesce(ingestion_jobs.started_at, ingestion_jobs.created_at)
+                      < now() - make_interval(secs => %s)
                 RETURNING id
                 """,
-                (kind, source, source_doc_id, key),
+                (kind, source, source_doc_id, key, lease_s),
             )
             row = await cur.fetchone()
         return row[0] if row else None
+
+    async def start_job(self, job_id: UUID) -> None:
+        async with self._pool.connection() as conn:
+            await conn.execute(
+                "UPDATE ingestion_jobs SET status = 'running', started_at = now() WHERE id = %s", (job_id,)
+            )
 
     async def finish_job(self, job_id: UUID, status: str, error: str | None = None) -> None:
         async with self._pool.connection() as conn:
@@ -318,7 +374,17 @@ def _vec(v: Any) -> Any:
     return PgVector(list(map(float, v)))
 
 
-def _filter_sql(allowed: Sequence[UUID] | None) -> tuple[str, tuple[Any, ...]]:
-    if allowed is None:
-        return "", ()
-    return "AND c.document_id = ANY(%s)", (list(allowed),)
+def _filter_sql(allowed: Sequence[UUID] | None, model: str | None = None) -> tuple[str, tuple[Any, ...]]:
+    clauses: list[str] = []
+    params: list[Any] = []
+    if allowed is not None:
+        clauses.append("AND c.document_id = ANY(%s)")
+        params.append(list(allowed))
+    if model is not None:
+        clauses.append("AND d.embedding_model = %s")
+        params.append(model)
+    return " ".join(clauses), tuple(params)
+
+
+def _lock_key(name: str) -> int:
+    return int.from_bytes(hashlib.blake2b(name.encode(), digest_size=8).digest(), "big", signed=True)

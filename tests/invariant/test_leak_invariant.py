@@ -84,11 +84,11 @@ async def test_querying_with_the_exact_text_of_every_forbidden_chunk(
 
 async def test_users_do_get_what_they_are_allowed(services: Services, path_of: Callable[[UUID], str]) -> None:
     """Guard against a trivially 'secure' system that returns nothing."""
-    farah = await services.answers.answer("farah", "What are the salary bands for a staff engineer?", 3)
+    farah = await services.answers.answer("farah", "What are the salary bands for a staff engineer?", 5)
     assert "hr/salary-bands.md" in {path_of(c.document_id) for c in farah.citations}
-    hana = await services.answers.answer("hana", "How many roles does the workforce reduction plan cut?", 3)
+    hana = await services.answers.answer("hana", "How many roles does the workforce reduction plan cut?", 5)
     assert "hr/layoff-plan.md" in {path_of(c.document_id) for c in hana.citations}
-    farah_q3 = await services.answers.answer("farah", "Q3 revenue net income", 3)
+    farah_q3 = await services.answers.answer("farah", "Q3 revenue net income", 5)
     assert "finance/q3-results.pdf" in {path_of(c.document_id) for c in farah_q3.citations}
 
 

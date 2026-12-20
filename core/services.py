@@ -13,7 +13,7 @@ from core.authz import AuthzClient, OpenFGAAuthz
 from core.config import Settings
 from core.embedding import Embedder, build_embedder
 from core.ingest import IngestService
-from core.llm import LLM, build_llm
+from core.llm import LLM, StubLLM, build_llm
 from core.retrieval import Retriever
 from core.revocation import NotFound, RevocationService
 from core.store import Store
@@ -65,14 +65,16 @@ def assemble(settings: Settings, store: Store, authz: AuthzClient, embedder: Emb
             HeuristicInjectionScorer(),
             chunk_target_tokens=settings.chunk_target_tokens,
             chunk_overlap_tokens=settings.chunk_overlap_tokens,
+            job_lease_s=settings.job_lease_s,
         ),
         revocation=RevocationService(store, authz),
     )
 
 
 @asynccontextmanager
-async def open_services(settings: Settings) -> AsyncIterator[Services]:
-    """Real backends: Postgres + OpenFGA. Requires OPENFGA_STORE_ID / OPENFGA_AUTHORIZATION_MODEL_ID."""
+async def open_services(settings: Settings, *, need_llm: bool = True) -> AsyncIterator[Services]:
+    """Real backends: Postgres + OpenFGA. Requires OPENFGA_STORE_ID / OPENFGA_AUTHORIZATION_MODEL_ID.
+    `need_llm=False` (CLI, worker): never construct the LLM client, so no API key is needed or read."""
     from core.store_pg import PgStore
 
     if not settings.openfga_store_id or not settings.openfga_authorization_model_id:
@@ -81,6 +83,8 @@ async def open_services(settings: Settings) -> AsyncIterator[Services]:
         settings.database_url,
         ef_search_min=settings.hnsw_ef_search_min,
         exact_scan_max_chunks=settings.exact_scan_max_chunks,
+        statement_timeout_ms=settings.db_statement_timeout_ms,
+        pool_timeout_s=settings.db_pool_timeout_s,
     )
     authz = OpenFGAAuthz(
         settings.openfga_api_url,
@@ -90,7 +94,8 @@ async def open_services(settings: Settings) -> AsyncIterator[Services]:
         list_max_results=settings.openfga_list_objects_max_results,
     )
     try:
-        yield assemble(settings, store, authz, build_embedder(settings), build_llm(settings))
+        llm = build_llm(settings) if need_llm else StubLLM()
+        yield assemble(settings, store, authz, build_embedder(settings), llm)
     finally:
         await authz.close()
         await store.close()

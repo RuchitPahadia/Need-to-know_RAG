@@ -1,12 +1,16 @@
 """End-to-end against real Postgres+pgvector and a real OpenFGA server (marker: integration).
 
-Requires DATABASE_URL (migrated with `nkrag migrate`) and OPENFGA_API_URL. Each test gets a fresh
-OpenFGA store and empty tables. Run: `uv run pytest -m integration`.
+Uses its own database, TEST_DATABASE_URL (default: DATABASE_URL with the database name `nkrag_test`),
+created and migrated on first use. It never touches the application database: truncating that one
+between tests destroyed seeded data (audit operability#5). Each test gets a fresh OpenFGA store.
+Run: `uv run pytest -m integration`.
 """
 
 from __future__ import annotations
 
 import os
+import subprocess
+import sys
 import time
 from collections.abc import AsyncIterator, Callable
 from uuid import UUID
@@ -14,12 +18,13 @@ from uuid import UUID
 import httpx
 import psycopg
 import pytest
+from psycopg import sql
 
 from api.main import create_app
 from cli.main import init_authz_store
 from core.answer import QueryAnswer
 from core.authz import AuthzUnavailable, OpenFGAAuthz
-from core.config import Settings
+from core.config import PROJECT_ROOT, Settings
 from core.embedding import HashEmbedder
 from core.llm import StubLLM
 from core.services import Services, assemble
@@ -30,12 +35,31 @@ from tests.conftest import ALL_SAMPLE_DOCS, CANARIES, SAMPLE, SAMPLE_ALLOWED, ma
 
 pytestmark = pytest.mark.integration
 
-DATABASE_URL = os.environ.get("DATABASE_URL", "postgresql://nkrag:nkrag@localhost:5432/nkrag")
+_APP_DB = os.environ.get("DATABASE_URL", "postgresql://nkrag:nkrag@localhost:5432/nkrag")
+DATABASE_URL = os.environ.get("TEST_DATABASE_URL", _APP_DB.rsplit("/", 1)[0] + "/nkrag_test")
 OPENFGA_API_URL = os.environ.get("OPENFGA_API_URL", "http://localhost:8080")
 TABLES = "documents, chunks, ingestion_jobs, query_audit, acl_events, acl_overrides"
+_prepared = False
+
+
+def _prepare_database() -> None:
+    """Create the test database if needed and migrate it to head (once per session)."""
+    global _prepared
+    if _prepared:
+        return
+    base, name = DATABASE_URL.rsplit("/", 1)
+    if name in {"nkrag", "postgres"}:
+        raise RuntimeError("integration tests refuse to run against the application database")
+    with psycopg.connect(base + "/postgres", autocommit=True) as conn:
+        if not conn.execute("SELECT 1 FROM pg_database WHERE datname = %s", (name,)).fetchone():
+            conn.execute(sql.SQL("CREATE DATABASE {}").format(sql.Identifier(name)))
+    env = {**os.environ, "DATABASE_URL": DATABASE_URL}
+    subprocess.run([sys.executable, "-m", "alembic", "upgrade", "head"], cwd=PROJECT_ROOT, env=env, check=True)
+    _prepared = True
 
 
 async def _open(**overrides: object) -> tuple[Services, Settings]:
+    _prepare_database()
     settings = make_settings(database_url=DATABASE_URL, openfga_api_url=OPENFGA_API_URL, **overrides)
     store_id, model_id = init_authz_store(settings, name="nkrag-test")
     settings = make_settings(
@@ -167,3 +191,53 @@ async def test_authz_unreachable_fails_closed() -> None:
             await dead.batch_check("farah", "viewer", ["document:x"])
     finally:
         await dead.close()
+
+
+async def test_sync_lock_is_exclusive_across_connections(stack: Services) -> None:
+    """Advisory lock: a second sync of the same source is refused, not interleaved (audit concurrency#4)."""
+    from core.store import LockBusy
+
+    async with stack.store.lock("sync:local"):
+        with pytest.raises(LockBusy):
+            await stack.ingest.sync(LocalFolderSource(SAMPLE))
+    report = await stack.ingest.sync(LocalFolderSource(SAMPLE))  # free again afterwards
+    assert len(report.unchanged) == len(ALL_SAMPLE_DOCS)
+
+
+async def test_job_rows_are_leased_not_stuck(stack: Services) -> None:
+    """A queued/running row blocks duplicates only until its lease expires (audit critical: stuck jobs)."""
+    first = await stack.store.create_job("upsert", "local", "x.md", "lease-test")
+    assert first is not None
+    assert await stack.store.create_job("upsert", "local", "x.md", "lease-test") is None
+    with psycopg.connect(DATABASE_URL, autocommit=True) as conn:
+        conn.execute(
+            "UPDATE ingestion_jobs SET created_at = now() - interval '2 hours' WHERE idempotency_key = 'lease-test'"
+        )
+    assert await stack.store.create_job("upsert", "local", "x.md", "lease-test") == first
+    await stack.store.finish_job(first, "succeeded")
+    assert await stack.store.create_job("upsert", "local", "x.md", "lease-test") == first  # finished: re-runnable
+
+
+async def test_vectors_of_another_model_are_not_searched(stack: Services) -> None:
+    q = stack.embedder.embed_query("salary bands")
+    ids = [d.id for d in await stack.store.list_documents("local")]
+    assert await stack.store.search_candidates(q, 5, ids, model=stack.embedder.model_name)
+    assert await stack.store.search_candidates(q, 5, ids, model="another-model") == []
+
+
+async def test_offboarding_and_group_removal_on_real_openfga(stack: Services, tmp_path: object) -> None:
+    import shutil
+    from pathlib import Path
+
+    root = Path(str(tmp_path)) / "src"
+    shutil.copytree(SAMPLE, root)
+    acl = (root / "acl.yaml").read_text("utf-8")
+    acl = acl.replace("users: [iris, eli, farah, hana, sam]", "users: [eli, farah, hana, sam]")
+    acl = acl.replace('engineering: ["user:eli"]', "engineering: []")
+    (root / "acl.yaml").write_text(acl, "utf-8")
+    report = await stack.ingest.sync(LocalFolderSource(root))
+    assert any("iris" in w for w in report.warnings)  # iris is still named in a group: dropped with a warning
+    assert not await stack.authz.check("user:iris", "active", "system:global")
+    path_of = await _paths(stack)
+    eli = await stack.answers.answer("eli", "Engineering roadmap 2027 Kestrel", 5)
+    assert "engineering/roadmap-2027.md" not in {path_of(c.document_id) for c in eli.citations}

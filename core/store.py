@@ -7,7 +7,10 @@ A filtered search requires an allowed set; an unfiltered one requires `unfiltere
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+import asyncio
+import time
+from collections.abc import AsyncIterator, Callable, Sequence
+from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from dataclasses import dataclass, replace
 from typing import Protocol
 from uuid import UUID
@@ -34,7 +37,14 @@ class AclEvent:
     action: str
     subject: str
     object: str
-    still_has_access: bool
+    still_has_access: bool | None  # None: unknown (the follow-up check failed) or not applicable
+
+
+class LockBusy(Exception):
+    """A named lock is held by someone else (e.g. another sync of the same source is running)."""
+
+
+DEFAULT_JOB_LEASE_S = 900
 
 
 class Store(Protocol):
@@ -56,7 +66,11 @@ class Store(Protocol):
         *,
         unfiltered: bool = False,
         exact: bool = False,
-    ) -> list[Candidate]: ...
+        model: str | None = None,
+    ) -> list[Candidate]:
+        """Nearest chunks among active documents (and, if given, embedded with `model`)."""
+        ...
+
     async def load_hits(self, candidates: Sequence[Candidate]) -> list[ChunkHit]: ...
 
     # audit / ACL bookkeeping
@@ -66,10 +80,20 @@ class Store(Protocol):
     async def add_override(self, t: RelTuple, actor: str) -> None: ...
     async def remove_overrides(self, ts: Sequence[RelTuple]) -> None: ...
 
-    # jobs
-    async def create_job(self, kind: str, source: str, source_doc_id: str | None, key: str) -> UUID | None:
-        """Record a job. Returns None if an identical job (same idempotency key) is queued or running."""
+    # locks
+    def lock(self, name: str, *, wait: bool = True) -> AbstractAsyncContextManager[None]:
+        """Mutual exclusion across processes. wait=False raises LockBusy instead of waiting."""
         ...
+
+    # jobs
+    async def create_job(
+        self, kind: str, source: str, source_doc_id: str | None, key: str, *, lease_s: int = DEFAULT_JOB_LEASE_S
+    ) -> UUID | None:
+        """Record a job. Returns None if an identical job (same idempotency key) is queued or running and
+        younger than `lease_s`; an older one is presumed lost (crash, dropped enqueue) and is reclaimed."""
+        ...
+
+    async def start_job(self, job_id: UUID) -> None: ...
 
     async def finish_job(self, job_id: UUID, status: str, error: str | None = None) -> None: ...
 
@@ -92,7 +116,9 @@ class MemoryStore:
         self.audit: list[AuditEntry] = []
         self.acl_events: list[AclEvent] = []
         self.overrides: dict[RelTuple, str] = {}
-        self.jobs: dict[str, tuple[UUID, str]] = {}
+        self.jobs: dict[str, tuple[UUID, str, float]] = {}
+        self.clock: Callable[[], float] = time.monotonic
+        self._locks: dict[str, asyncio.Lock] = {}
         self._next = 0
 
     def _uuid(self) -> UUID:
@@ -132,12 +158,15 @@ class MemoryStore:
         *,
         unfiltered: bool = False,
         exact: bool = False,
+        model: str | None = None,
     ) -> list[Candidate]:
         check_filter_args(allowed, unfiltered)
         allowed_set = None if allowed is None else set(allowed)
         scored: list[Candidate] = []
         for doc_id, rows in self.chunks.items():
             if self.docs[doc_id].status != "active":
+                continue
+            if model is not None and self.docs[doc_id].embedding_model != model:
                 continue
             if allowed_set is not None and doc_id not in allowed_set:
                 continue
@@ -185,17 +214,41 @@ class MemoryStore:
         for t in ts:
             self.overrides.pop(t, None)
 
-    async def create_job(self, kind: str, source: str, source_doc_id: str | None, key: str) -> UUID | None:
-        if key in self.jobs and self.jobs[key][1] in ("queued", "running"):
-            return None  # an identical job is already in flight
+    @asynccontextmanager
+    async def lock(self, name: str, *, wait: bool = True) -> AsyncIterator[None]:
+        lk = self._locks.setdefault(name, asyncio.Lock())
+        if not wait and lk.locked():
+            raise LockBusy(name)
+        async with lk:
+            yield
+
+    async def create_job(
+        self, kind: str, source: str, source_doc_id: str | None, key: str, *, lease_s: int = DEFAULT_JOB_LEASE_S
+    ) -> UUID | None:
+        now = self.clock()
+        if key in self.jobs:
+            job_id, status, since = self.jobs[key]
+            if status in ("queued", "running") and now - since < lease_s:
+                return None  # an identical job is in flight and its lease is live
+            self.jobs[key] = (job_id, "queued", now)  # same row reused, as in PgStore
+            return job_id
         job_id = self._uuid()
-        self.jobs[key] = (job_id, "queued")
+        self.jobs[key] = (job_id, "queued", now)
         return job_id
 
-    async def finish_job(self, job_id: UUID, status: str, error: str | None = None) -> None:
-        for key, (jid, _) in self.jobs.items():
+    def job_status(self, job_id: UUID) -> str | None:
+        return next((s for jid, s, _ in self.jobs.values() if jid == job_id), None)
+
+    async def _set_job(self, job_id: UUID, status: str) -> None:
+        for key, (jid, _, _) in self.jobs.items():
             if jid == job_id:
-                self.jobs[key] = (jid, status)
+                self.jobs[key] = (jid, status, self.clock())
+
+    async def start_job(self, job_id: UUID) -> None:
+        await self._set_job(job_id, "running")
+
+    async def finish_job(self, job_id: UUID, status: str, error: str | None = None) -> None:
+        await self._set_job(job_id, status)
 
     async def ping(self) -> None:
         return None

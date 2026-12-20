@@ -7,8 +7,10 @@ filtered out (T6).
 
 from __future__ import annotations
 
+import html
 import re
 import time
+import unicodedata
 from dataclasses import dataclass
 from uuid import UUID, uuid4
 
@@ -24,18 +26,47 @@ NO_ACCESS_MESSAGE = "I couldn't find anything that answers this in the documents
 INJECTION_FLAG_THRESHOLD = 0.5
 SNIPPET_CHARS = 300
 
-_MD_IMAGE = re.compile(r"!\[[^\]]*\]\([^)]*\)")
-_MD_LINK = re.compile(r"\[([^\]]*)\]\((?:[^)]*)\)")
-_HTML_TAG = re.compile(r"<\s*(img|a|iframe|script)\b[^>]*>", re.IGNORECASE)
-_URL = re.compile(r"\b(?:https?|ftp)://\S+", re.IGNORECASE)
+LINK_REMOVED = "[link removed]"
+# Every pattern below is linear: single character classes, no nested quantifiers (audit injection-llm#3).
+_REF_DEF = re.compile(r"(?m)^[ \t]{0,3}\[[^\]\n]*\][ \t]*:[^\n]*$")  # [ref]: target
+_LINK_TARGET = re.compile(r"\]\s*\([^)\n]*\)?")  # ](target) of inline links and images
+_REF_USE = re.compile(r"\]\s*\[[^\]\n]*\]")  # ][ref] of reference-style links and images
+# scheme://, scheme:\\, and a bare "://". No \b, so "5https://" matches too. Linear: a match can only
+# start at a letter (bounded scan to the next non-space) or at a colon.
+_SCHEME_URL = re.compile(r"(?i)(?:[a-z][a-z0-9+.\-]{0,30}\s*)?:\s*[/\\]{2}[^\s<>\"'`]*")
+_SCRIPT_SCHEME = re.compile(r"(?i)(?:java|vb)script\s*:[^\s<>\"'`]*")
+_DANGEROUS_SCHEME = re.compile(r"(?i)(?<![a-z])(?:data|file|blob|mailto|tel|ftp)\s*:[^\s<>\"'`]*")  # not "metadata:"
+_PROTO_RELATIVE = re.compile(r"(?<![\w:/\\])[/\\]{2}[^\s/\\<>\"'`]+[^\s<>\"'`]*")  # //evil.example/x
+_WWW = re.compile(r"(?i)\bwww\.[^\s<>\"'`]+")
 
 
 def sanitize(text: str) -> str:
-    """Remove exfiltration channels from model output: images, links, raw URLs, active HTML."""
-    text = _MD_IMAGE.sub("", text)
-    text = _MD_LINK.sub(r"\1", text)
-    text = _HTML_TAG.sub("", text)
-    return _URL.sub("[link removed]", text)
+    """Make model output inert plain text (THREAT_MODEL T3).
+
+    The goal is that no URL of any form survives: without a URL, a rendered image or link cannot send
+    data anywhere, whichever markdown or HTML construct carries it. Steps: normalise Unicode (full-width
+    colons and slashes), decode HTML entities repeatedly (h&#116;tps, &amp;#58;), drop link targets and
+    reference definitions, replace every remaining URL, then HTML-escape what is left.
+    """
+    text = unicodedata.normalize("NFKC", text)
+    for _ in range(3):  # unwrap double-encoded entities
+        decoded = html.unescape(text)
+        if decoded == text:
+            break
+        text = decoded
+    text = text.replace("\x00", "")
+    text = _REF_DEF.sub("", text)
+    text = _LINK_TARGET.sub("]", text)
+    text = _REF_USE.sub("]", text)
+    text = text.replace("![", "[")
+    for _ in range(4):  # until stable: a removal must not join two halves into a new URL
+        before = text
+        text = _LINK_TARGET.sub("]", text)
+        for pattern in (_SCHEME_URL, _SCRIPT_SCHEME, _DANGEROUS_SCHEME, _PROTO_RELATIVE, _WWW):
+            text = pattern.sub(LINK_REMOVED, text)
+        if text == before:
+            break
+    return html.escape(text, quote=False)
 
 
 @dataclass(frozen=True)
@@ -86,7 +117,9 @@ class AnswerService:
             AuditEntry(
                 user_id=user_id,
                 k=k,
-                returned_doc_ids=tuple(dict.fromkeys(c.document_id for c in citations)),
+                # every document whose text left the store for this request (sent to the LLM), not only
+                # those the model chose to cite (audit leak-retrieval#5)
+                returned_doc_ids=tuple(dict.fromkeys(h.document_id for h in result.hits)),
                 postcheck_dropped=result.postcheck_dropped,
                 strategy=result.strategy,
                 latency_ms=latency_ms,

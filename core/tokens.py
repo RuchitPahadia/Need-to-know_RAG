@@ -13,6 +13,7 @@ from core.config import Settings
 from core.types import valid_id
 
 ALGORITHM = "HS256"
+CLOCK_SKEW_S = 60
 
 
 class InvalidToken(Exception):
@@ -26,8 +27,8 @@ def _key(settings: Settings) -> str:
 
 
 def mint(user_id: str, settings: Settings, *, ttl_s: int | None = None, now: float | None = None) -> str:
-    if settings.app_env == "prod":
-        raise RuntimeError("dev tokens cannot be minted when APP_ENV=prod")
+    if settings.app_env != "dev":
+        raise RuntimeError("dev tokens can only be minted when APP_ENV=dev")
     if not valid_id(user_id):
         raise ValueError(f"invalid user id: {user_id!r}")
     issued = int(now if now is not None else time.time())
@@ -57,4 +58,11 @@ def verify(token: str, settings: Settings) -> str:
     sub = claims.get("sub")
     if not isinstance(sub, str) or not valid_id(sub):
         raise InvalidToken("bad subject")
+    iat, exp = claims.get("iat"), claims.get("exp")
+    if not isinstance(iat, int) or not isinstance(exp, int):
+        raise InvalidToken("bad timestamps")
+    if iat > time.time() + CLOCK_SKEW_S:
+        raise InvalidToken("issued in the future")
+    if exp - iat > settings.auth_token_max_lifetime_s:
+        raise InvalidToken("lifetime too long")  # audit api-auth#10
     return sub

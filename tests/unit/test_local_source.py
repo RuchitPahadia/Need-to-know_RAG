@@ -1,41 +1,46 @@
+"""LocalFolderSource: manifest validation, path safety, limits (audit package: sources-parsing)."""
+
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 import pytest
 
-from core.sources.base import AclValidationError
-from core.sources.local import LocalFolderSource
-from core.types import SourceDocumentRef
+from core.parsing import DocumentTooLarge
+from core.sources.base import AclValidationError, SourceEntry, SourceUnavailable
+from core.sources.local import LocalFolderSource, folder_object
+from core.types import AclSpec, SourceDocumentRef
 
 SAMPLE = Path(__file__).resolve().parents[2] / "sample_data"
 
 
-def test_sample_manifest_loads() -> None:
-    src = LocalFolderSource(SAMPLE)
-    m = src.load_manifest()
-    assert m.principals.admins == {"sam"}
-    assert m.principals.groups["all-staff"] >= {"group:engineering#member", "user:sam"}
-    assert m.principals.folders["hr"].object == "folder:local.hr"
-    paths = {r.source_doc_id for r in src.list_documents()}
-    assert "finance/q3-results.pdf" in paths
-    assert "hr/salary-bands.md" in paths
+def test_sample_manifest_loads_without_warnings() -> None:
+    snap = LocalFolderSource(SAMPLE).snapshot()
+    assert snap.warnings == ()
+    assert snap.principals.admins == {"sam"}
+    assert snap.principals.groups["all-staff"] >= {"group:engineering#member", "user:sam"}
+    assert snap.principals.folders["hr"].object == folder_object("hr")
+    assert {"finance/q3-results.pdf", "hr/salary-bands.md"} <= set(snap.entries)
 
 
 def test_documents_inherit_their_folder_and_titles_resolve() -> None:
     src = LocalFolderSource(SAMPLE)
-    doc = src.fetch(SourceDocumentRef("local", "hr/salary-bands.md"))
-    assert doc.acl.folder == "folder:local.hr"
-    assert doc.acl.viewers == {"user:farah"}
-    assert doc.title == "Salary Bands 2027 (Confidential)"
-    pdf = src.fetch(SourceDocumentRef("local", "finance/q3-results.pdf"))
-    assert pdf.title == "Q3 Financial Results (unreleased)"
+    snap = src.snapshot()
+    bands = snap.entries["hr/salary-bands.md"]
+    assert bands.acl.folder == folder_object("hr")
+    assert bands.acl.viewers == {"user:farah"}
+    assert src.fetch(bands).title == "Salary Bands 2027 (Confidential)"
+    pdf = snap.entries["finance/q3-results.pdf"]
+    assert src.fetch(pdf).title == "Q3 Financial Results (unreleased)"
     assert pdf.acl.viewers == frozenset()
 
 
-def _write(tmp_path: Path, acl: str) -> LocalFolderSource:
-    (tmp_path / "docs").mkdir()
-    (tmp_path / "docs" / "a.md").write_text("# A\n\nhello", encoding="utf-8")
+def _write(tmp_path: Path, acl: str, files: dict[str, str] | None = None) -> LocalFolderSource:
+    (tmp_path / "docs").mkdir(exist_ok=True)
+    for rel, text in (files or {"a.md": "# A\n\nhello"}).items():
+        (tmp_path / "docs" / rel).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / "docs" / rel).write_text(text, encoding="utf-8")
     (tmp_path / "acl.yaml").write_text(acl, encoding="utf-8")
     return LocalFolderSource(tmp_path)
 
@@ -43,31 +48,102 @@ def _write(tmp_path: Path, acl: str) -> LocalFolderSource:
 @pytest.mark.parametrize(
     "acl",
     [
-        "users: [a]\ndocuments:\n  a.md: { viewers: ['user:ghost'] }\n",  # undeclared user
-        "users: [a]\ndocuments:\n  a.md: { viewers: ['group:nope'] }\n",  # undeclared group
-        "users: [a]\ngroups:\n  g: ['user:*']\n",  # wildcard group membership
-        "users: [a]\ndocuments:\n  a.md: { owners: ['user:*'] }\n",  # wildcard owner
-        "users: [a]\nadmins: [b]\n",  # admin not a user
-        "users: ['Bad Id']\n",  # invalid id
         "- just a list\n",  # wrong shape
         "users: [a]\ndocuments:\n  a.md: { viewers: 'user:a' }\n",  # not a list
+        "users: [a]\ndocuments: [a.md]\n",  # section of the wrong type
+        "users: [a]\nusers: [b]\n",  # duplicate key: PyYAML would silently keep the last one
+        "users: [a\n",  # not YAML
     ],
 )
-def test_invalid_manifests_fail_closed(tmp_path: Path, acl: str) -> None:
+def test_structurally_invalid_manifests_abort(tmp_path: Path, acl: str) -> None:
     with pytest.raises(AclValidationError):
-        _write(tmp_path, acl).load_manifest()
+        _write(tmp_path, acl).snapshot()
+
+
+@pytest.mark.parametrize(
+    ("acl", "warning"),
+    [
+        ("users: [a]\ndocuments:\n  a.md: { viewers: ['user:ghost'] }\n", "user:ghost"),
+        ("users: [a]\ndocuments:\n  a.md: { viewers: ['group:nope'] }\n", "group:nope"),
+        ("users: [a]\ngroups:\n  g: ['user:*']\n", "user:*"),
+        ("users: [a]\ndocuments:\n  a.md: { owners: ['user:*'] }\n", "user:*"),
+        ("users: [a]\nadmins: [b]\n", "'b'"),
+        ("users: ['Bad Id']\n", "Bad Id"),
+        ("users: [a]\ndocuments:\n  a.md: { viewer: ['user:a'] }\n", "viewer"),  # typo'd key
+    ],
+)
+def test_bad_entries_are_dropped_with_a_warning(tmp_path: Path, acl: str, warning: str) -> None:
+    """Drop-and-warn, not abort: one typo must not stop every revocation in the same file (audit #fail-stale).
+    What is dropped is a grant, never a restriction, so dropping can only make access narrower."""
+    snap = _write(tmp_path, acl).snapshot()
+    assert any(warning in w for w in snap.warnings), snap.warnings
+    entry = snap.entries["a.md"]
+    assert "user:ghost" not in entry.acl.viewers
+    assert "user:*" not in entry.acl.owners
+
+
+def test_a_typo_elsewhere_does_not_block_a_revocation(tmp_path: Path) -> None:
+    src = _write(
+        tmp_path,
+        "users: [a, b]\ndocuments:\n  a.md: { viewers: ['user:a', 'user:typo'] }\n",
+    )
+    assert src.snapshot().entries["a.md"].acl.viewers == {"user:a"}
 
 
 def test_unlisted_documents_get_no_grants(tmp_path: Path) -> None:
-    src = _write(tmp_path, "users: [a]\n")
-    doc = src.fetch(src.list_documents()[0])
-    assert not doc.acl.viewers
-    assert not doc.acl.owners
-    assert doc.acl.folder is None
+    entry = _write(tmp_path, "users: [a]\n").snapshot().entries["a.md"]
+    assert not entry.acl.viewers
+    assert not entry.acl.owners
+    assert entry.acl.folder is None
+
+
+def test_missing_docs_dir_is_unavailable_not_empty(tmp_path: Path) -> None:
+    """An empty listing would delete every document; a missing root must abort instead."""
+    (tmp_path / "acl.yaml").write_text("users: [a]\n", encoding="utf-8")
+    with pytest.raises(SourceUnavailable):
+        LocalFolderSource(tmp_path).snapshot()
+
+
+def test_folder_objects_are_injective() -> None:
+    """'a/b' and 'a.b' used to collide on folder:local.a.b (audit sources-parsing#1)."""
+    assert folder_object("a/b") != folder_object("a.b")
+    assert folder_object("a/b").startswith("folder:local.")
 
 
 def test_paths_cannot_escape_the_root(tmp_path: Path) -> None:
     src = _write(tmp_path, "users: [a]\n")
     (tmp_path / "secret.md").write_text("outside", encoding="utf-8")
+    entry = SourceEntry(SourceDocumentRef("local", "../secret.md"), AclSpec())
     with pytest.raises(AclValidationError):
-        src.fetch(SourceDocumentRef("local", "../secret.md"))
+        src.fetch(entry)
+
+
+def test_declared_paths_must_be_plain_relative(tmp_path: Path) -> None:
+    snap = _write(tmp_path, "users: [a]\ndocuments:\n  ../x.md: { viewers: ['user:a'] }\n").snapshot()
+    assert any("../x.md" in w for w in snap.warnings)
+
+
+@pytest.mark.skipif(os.name == "nt" and not hasattr(os, "symlink"), reason="no symlinks")
+def test_symlinks_are_skipped(tmp_path: Path) -> None:
+    src = _write(tmp_path, "users: [a]\n")
+    outside = tmp_path / "outside.md"
+    outside.write_text("secret", encoding="utf-8")
+    try:
+        (tmp_path / "docs" / "link.md").symlink_to(outside)
+    except OSError:
+        pytest.skip("creating symlinks needs extra privileges on this machine")
+    snap = src.snapshot()
+    assert "link.md" not in snap.entries
+    assert any("link.md" in w for w in snap.warnings)
+
+
+def test_oversized_documents_are_refused(tmp_path: Path) -> None:
+    src = _write(tmp_path, "users: [a]\n", {"big.md": "x" * 5000})
+    small = LocalFolderSource(src.root, max_document_bytes=1024)
+    with pytest.raises(DocumentTooLarge):
+        small.fetch(small.snapshot().entries["big.md"])
+
+
+def test_bom_is_not_part_of_the_title(tmp_path: Path) -> None:
+    src = _write(tmp_path, "users: [a]\n", {"bom.md": "\ufeff# Real Title\n\nbody"})
+    assert src.fetch(src.snapshot().entries["bom.md"]).title == "Real Title"

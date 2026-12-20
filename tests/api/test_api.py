@@ -2,15 +2,18 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import AsyncIterator, Callable
 from uuid import UUID, uuid4
 
 import httpx
 import pytest
 
 from api.main import create_app
+from core.acl import ADMIN_OBJECT
 from core.authz import InMemoryAuthz
 from core.services import Services
+from core.store import MemoryStore
+from core.types import RelTuple
 from tests.conftest import CANARIES, make_settings
 
 Auth = Callable[[str], dict[str, str]]
@@ -44,7 +47,7 @@ async def test_query_returns_only_permitted_citations(
     assert r.status_code == 200
     body = r.json()
     assert r.headers["cache-control"] == "no-store"
-    assert "server-timing" in r.headers
+    assert "server-timing" not in r.headers  # exact latency would sharpen timing side channels
     assert body["strategy"] == "prefilter"
     cited = {path_of(UUID(c["document_id"])) for c in body["citations"]}
     assert "hr/salary-bands.md" not in cited
@@ -103,6 +106,80 @@ async def test_admin_sync_requires_admin(client: httpx.AsyncClient, auth: Auth) 
     r = await client.post("/admin/sync", headers=auth("sam"))
     assert r.status_code == 200
     assert r.json()["unchanged"] == 8
+    assert set(r.json()) == {"upserted", "acl_updated", "unchanged", "deleted", "in_flight", "failed", "warnings"}
+
+
+async def test_admin_actions_and_denials_are_audited(services: Services, client: httpx.AsyncClient, auth: Auth) -> None:
+    store = services.store
+    assert isinstance(store, MemoryStore)
+    await client.post("/admin/sync", headers=auth("hana"))
+    await client.post("/admin/sync", headers=auth("sam"))
+    actions = [(e.actor, e.action) for e in store.acl_events]
+    assert ("hana", "denied:sync") in actions
+    assert ("sam", "sync") in actions
+
+
+async def test_a_concurrent_admin_sync_is_a_409(services: Services, client: httpx.AsyncClient, auth: Auth) -> None:
+    async with services.store.lock("sync:local"):
+        r = await client.post("/admin/sync", headers=auth("sam"))
+    assert r.status_code == 409
+
+
+async def test_offboarded_users_are_refused_even_with_a_valid_token(
+    services: Services, client: httpx.AsyncClient, auth: Auth
+) -> None:
+    """Audit identity-lifecycle#0: removing a user from the source must also cut company-wide documents."""
+    assert isinstance(services.authz, InMemoryAuthz)
+    token = auth("iris")
+    services.authz.tuples.discard(RelTuple("user:iris", "active", ADMIN_OBJECT))
+    r = await client.post("/query", json={"question": "vacation days"}, headers=token)
+    assert r.status_code == 403
+    assert (await client.post("/query", json={"question": "vacation days"}, headers=auth("ghost"))).status_code == 403
+
+
+async def test_chunked_bodies_are_limited_too(client: httpx.AsyncClient, auth: Auth) -> None:
+    """Audit api-auth#1: the Content-Length check missed chunked requests."""
+
+    async def body() -> AsyncIterator[bytes]:
+        yield b'{"question": "'
+        for _ in range(40):
+            yield b"a" * 1000
+        yield b'"}'
+
+    r = await client.post("/query", content=body(), headers={**auth("eli"), "content-type": "application/json"})
+    assert r.status_code == 413
+    assert r.headers["cache-control"] == "no-store"
+
+
+async def test_validation_errors_do_not_echo_input(client: httpx.AsyncClient, auth: Auth) -> None:
+    secret = "BFI-SAL-7Q2X " + "x" * 2000
+    r = await client.post("/query", json={"question": secret}, headers=auth("eli"))
+    assert r.status_code == 422
+    assert "BFI-SAL" not in r.text
+
+
+async def test_lone_surrogates_are_a_422_not_a_500(client: httpx.AsyncClient, auth: Auth) -> None:
+    raw = b'{"question": "salary \\ud800 bands"}'  # JSON escape for a lone surrogate
+    r = await client.post("/query", content=raw, headers={**auth("eli"), "content-type": "application/json"})
+    assert r.status_code == 422
+
+
+async def test_unhandled_errors_are_contained(services: Services, auth: Auth) -> None:
+    async def boom(*_: object, **__: object) -> None:
+        raise RuntimeError("secret detail BFI-SAL-7Q2X")
+
+    services.answers.answer = boom  # type: ignore[method-assign,assignment]
+    app = create_app(services=services)
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://t") as c:
+        r = await c.post("/query", json={"question": "hi"}, headers=auth("eli"))
+    assert r.status_code == 500
+    assert "BFI" not in r.text
+    assert r.headers["cache-control"] == "no-store"
+
+
+def test_dev_mode_requires_a_signing_key() -> None:
+    with pytest.raises(RuntimeError, match="AUTH_DEV_SIGNING_KEY"):
+        create_app(services=None, settings=make_settings(auth_dev_signing_key=None))
 
 
 async def test_dev_token_route_only_exists_in_dev(services: Services) -> None:

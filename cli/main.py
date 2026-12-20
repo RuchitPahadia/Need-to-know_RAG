@@ -15,25 +15,33 @@ from uuid import UUID
 import httpx
 import typer
 
-from core.config import Settings, get_settings
+from core.config import PROJECT_ROOT, Settings, get_settings
+from core.logging import configure_logging
 
 app = typer.Typer(no_args_is_help=True, add_completion=False, help="Need-to-Know RAG operations")
+overrides_app = typer.Typer(no_args_is_help=True, help="Admin revocation overrides (acl_overrides)")
+app.add_typer(overrides_app, name="overrides")
 T = TypeVar("T")
 
-MODEL_JSON = Path(__file__).resolve().parent.parent / "authz" / "model.json"
-ENV_LOCAL = Path(".env.local")
+# Anchored to the project root, like core.config's env files: running from another directory must not
+# write a second .env.local that the app never reads (audit config#0).
+MODEL_JSON = PROJECT_ROOT / "authz" / "model.json"
+ENV_LOCAL = PROJECT_ROOT / ".env.local"
+SAMPLE_DATA = PROJECT_ROOT / "sample_data"
 
 
 @app.callback()
 def _root() -> None:
     """Need-to-Know RAG operations."""
+    configure_logging(get_settings().log_level)
 
 
 def run(coro: Coroutine[Any, Any, T]) -> T:
-    """asyncio.run with a selector loop on Windows (psycopg's async mode does not support Proactor)."""
-    if sys.platform == "win32":
-        return asyncio.run(coro, loop_factory=asyncio.SelectorEventLoop)
-    return asyncio.run(coro)
+    """Run a coroutine on a selector loop on Windows (psycopg's async mode does not support Proactor).
+    asyncio.Runner(loop_factory=...) also works on Python 3.11, unlike asyncio.run(loop_factory=...)."""
+    factory = asyncio.SelectorEventLoop if sys.platform == "win32" else None
+    with asyncio.Runner(loop_factory=factory) as runner:
+        return runner.run(coro)
 
 
 def _fresh_settings() -> Settings:
@@ -41,10 +49,15 @@ def _fresh_settings() -> Settings:
     return get_settings()
 
 
+def _fail(message: str) -> typer.Exit:
+    typer.echo(message, err=True)
+    return typer.Exit(1)
+
+
 @app.command()
 def migrate() -> None:
     """Apply database migrations (alembic upgrade head)."""
-    raise SystemExit(subprocess.call([sys.executable, "-m", "alembic", "upgrade", "head"]))
+    raise SystemExit(subprocess.call([sys.executable, "-m", "alembic", "upgrade", "head"], cwd=PROJECT_ROOT))
 
 
 def write_env_local(values: dict[str, str], path: Path = ENV_LOCAL) -> None:
@@ -81,31 +94,47 @@ async def _sync(root: str) -> dict[str, Any]:
     from core.sources.local import LocalFolderSource
 
     settings = _fresh_settings()
-    async with open_services(settings) as services:
-        report = await services.ingest.sync(LocalFolderSource(root))
+    async with open_services(settings, need_llm=False) as services:
+        source = LocalFolderSource(root, max_document_bytes=settings.max_document_bytes)
+        await services.revocation.audit("cli", "sync", f"source:{source.name}")
+        report = await services.ingest.sync(source)
     return {
-        "upserted": len(report.upserted),
+        "upserted": report.upserted,
+        "acl_updated": report.acl_updated,
         "unchanged": len(report.unchanged),
-        "deleted": len(report.deleted),
+        "deleted": report.deleted,
+        "in_flight": report.in_flight,
         "failed": report.failed,
+        "warnings": report.warnings,
+        "revoked_tuples": report.revoked_tuples,
     }
 
 
 @app.command()
 def sync(root: str = typer.Option(None, help="Source root (default: LOCAL_SOURCE_ROOT)")) -> None:
     """Ingest a local folder source inline (no queue)."""
-    result = run(_sync(root or get_settings().local_source_root))
+    from core.sources.base import AclValidationError, SourceUnavailable
+    from core.store import LockBusy
+
+    root = root or get_settings().local_source_root
+    try:
+        result = run(_sync(str(Path(root) if Path(root).is_absolute() else PROJECT_ROOT / root)))
+    except LockBusy:
+        raise _fail("A sync of this source is already running.") from None
+    except (AclValidationError, SourceUnavailable) as exc:
+        raise _fail(f"Source rejected, nothing changed: {exc}") from None
     typer.echo(json.dumps(result, indent=2))
     if result["failed"]:
         raise typer.Exit(1)
 
 
 @app.command()
-def seed(root: str = typer.Option("sample_data", help="Source root to ingest")) -> None:
-    """Create the OpenFGA store/model if needed, then ingest sample_data/ inline."""
-    settings = _fresh_settings()
-    if not settings.openfga_store_id or not settings.openfga_authorization_model_id:
-        init_authz()
+def seed(root: str = typer.Option(str(SAMPLE_DATA), help="Source root to ingest")) -> None:
+    """Make sure the OpenFGA store exists and runs the *current* model, then ingest inline.
+
+    The store is reused if it still exists (a recorded id goes stale when an in-memory OpenFGA restarts,
+    audit operability#3), and authz/model.json is always uploaded, so a model change takes effect."""
+    init_authz()
     sync(root)
 
 
@@ -136,7 +165,7 @@ async def _resolve_doc(services: Any, doc: str) -> UUID:
 async def _revoke(user: str, doc: str | None, group: str | None) -> dict[str, Any]:
     from core.services import open_services
 
-    async with open_services(_fresh_settings()) as services:
+    async with open_services(_fresh_settings(), need_llm=False) as services:
         if group:
             r = await services.revocation.remove_group_member("cli", user, group, check_admin=False)
         else:
@@ -158,6 +187,39 @@ def revoke(
     typer.echo(json.dumps(run(_revoke(user, doc, group)), indent=2))
 
 
+@overrides_app.command("list")
+def overrides_list() -> None:
+    """Show active revocation overrides (tuples sync will not re-grant)."""
+    from core.services import open_services
+
+    async def go() -> list[str]:
+        async with open_services(_fresh_settings(), need_llm=False) as services:
+            return sorted(f"{t.user} {t.relation} {t.object}" for t in await services.store.list_overrides())
+
+    for line in run(go()):
+        typer.echo(line)
+
+
+@overrides_app.command("clear")
+def overrides_clear(
+    user: str = typer.Option(..., "--user"),
+    obj: str = typer.Option(..., "--object", help="e.g. document:<uuid> or group:hr"),
+) -> None:
+    """Drop overrides for one subject/object, so the source's grant applies again at the next sync."""
+    from core.services import open_services
+    from core.types import user_subject
+
+    async def go() -> int:
+        async with open_services(_fresh_settings(), need_llm=False) as services:
+            subject = user_subject(user)
+            matches = [t for t in await services.store.list_overrides() if t.user == subject and t.object == obj]
+            await services.store.remove_overrides(matches)
+            await services.revocation.audit("cli", "clear_override", obj, subject)
+            return len(matches)
+
+    typer.echo(f"removed {run(go())} override(s); run `nkrag sync` to re-apply the source's grants")
+
+
 @app.command()
 def serve(host: str = "127.0.0.1", port: int = 8000) -> None:
     """Run the API (uvicorn)."""
@@ -171,12 +233,19 @@ def serve(host: str = "127.0.0.1", port: int = 8000) -> None:
 
 @app.command()
 def worker() -> None:
-    """Run the arq ingestion worker."""
-    from arq import run_worker
+    """Run the arq ingestion worker (on a selector loop, like `serve`)."""
+    from arq.worker import create_worker
 
     from worker.main import WorkerSettings
 
-    run_worker(WorkerSettings)  # type: ignore[arg-type]
+    async def go() -> None:
+        w = create_worker(WorkerSettings)  # type: ignore[arg-type]
+        try:
+            await w.async_run()
+        finally:
+            await w.close()
+
+    run(go())
 
 
 if __name__ == "__main__":

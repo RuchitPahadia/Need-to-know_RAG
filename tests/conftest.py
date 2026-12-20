@@ -79,6 +79,9 @@ def make_settings(**overrides: object) -> Settings:
         "embedder": "hash",
         "llm_provider": "stub",
         "local_source_root": str(SAMPLE),
+        # Small chunks, so sample documents are multi-chunk and chunk-level leaks are testable (audit tests#3).
+        "chunk_target_tokens": 60,
+        "chunk_overlap_tokens": 10,
         "_env_file": None,
     }
     base.update(overrides)

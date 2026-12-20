@@ -7,7 +7,7 @@ Layout::
 
 Manifest::
 
-    users: [iris, eli, farah, hana, sam]
+    users: [iris, eli, farah, hana, sam]      # the active users; removing someone here offboards them
     admins: [sam]
     groups:
       all-staff: ["group:engineering", "group:hr", "user:sam"]
@@ -18,201 +18,301 @@ Manifest::
       handbook.md: { viewers: ["user:*"], title: "Employee Handbook" }
       hr/salary-bands.md: { viewers: ["user:farah"] }
 
-Anything referencing an undeclared user or group raises `AclValidationError` (fail closed).
-A document not listed gets no direct grants: only folder inheritance, or nobody.
+Validation follows core/sources/base.py: structural errors abort the sync, entry-level errors drop the
+entry (never widening access) and are reported as warnings. A document not listed gets no direct
+grants: only folder inheritance, or nobody.
 """
 
 from __future__ import annotations
 
+import hashlib
+import os
 import re
-from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from collections.abc import Sequence
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
 from typing import Any
 
 import yaml
 
-from core.parsing import SUPPORTED_MIME, mime_for
-from core.sources.base import AclValidationError
+from core.parsing import SUPPORTED_MIME, DocumentTooLarge, mime_for
+from core.sources.base import AclValidationError, SourceEntry, SourceSnapshot, SourceUnavailable
 from core.types import AclSpec, FolderSpec, Principals, SourceDocument, SourceDocumentRef, valid_id
 
 _TITLE_RE = re.compile(r"^#\s+(.+)$", re.MULTILINE)
+_TOP_LEVEL = {"users", "admins", "groups", "folders", "documents"}
+_SPEC_KEYS = {"viewers", "owners", "title"}
+DEFAULT_MAX_DOCUMENT_BYTES = 20 * 1024 * 1024
 
 
-@dataclass(frozen=True)
-class _DocEntry:
-    viewers: frozenset[str]
-    owners: frozenset[str]
-    title: str | None
+class _StrictLoader(yaml.SafeLoader):
+    """SafeLoader that rejects duplicate mapping keys (PyYAML silently keeps the last one)."""
 
 
-@dataclass(frozen=True)
-class Manifest:
-    principals: Principals
-    documents: Mapping[str, _DocEntry]
+def _construct_mapping(loader: _StrictLoader, node: yaml.MappingNode, deep: bool = False) -> dict[Any, Any]:
+    seen: set[Any] = set()
+    for key_node, _ in node.value:
+        key = loader.construct_object(key_node, deep=deep)
+        if key in seen:
+            raise AclValidationError(f"duplicate key {key!r} in acl.yaml (line {key_node.start_mark.line + 1})")
+        seen.add(key)
+    return loader.construct_mapping(node, deep=deep)
+
+
+_StrictLoader.add_constructor(yaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG, _construct_mapping)
+
+
+@dataclass
+class _Builder:
+    warnings: list[str] = field(default_factory=list)
+
+    def warn(self, msg: str) -> None:
+        self.warnings.append(msg)
 
 
 class LocalFolderSource:
     name = "local"
 
-    def __init__(self, root: str | Path) -> None:
+    def __init__(self, root: str | Path, *, max_document_bytes: int = DEFAULT_MAX_DOCUMENT_BYTES) -> None:
         self.root = Path(root)
         self.docs_dir = self.root / "docs"
         self.acl_path = self.root / "acl.yaml"
+        self.max_document_bytes = max_document_bytes
 
-    # ---------------------------------------------------------------- manifest
-    def load_manifest(self) -> Manifest:
-        try:
-            raw = yaml.safe_load(self.acl_path.read_text(encoding="utf-8")) or {}
-        except (OSError, yaml.YAMLError) as exc:
-            raise AclValidationError(f"cannot read {self.acl_path.name}: {type(exc).__name__}") from exc
-        if not isinstance(raw, dict):
-            raise AclValidationError("acl.yaml must be a mapping")
+    # ---------------------------------------------------------------- snapshot
+    def snapshot(self) -> SourceSnapshot:
+        if not self.docs_dir.is_dir():
+            raise SourceUnavailable(f"document root {self.docs_dir.name!r} is missing or not a directory")
+        raw = self._load_yaml()
+        b = _Builder()
+        for key in sorted(set(raw) - _TOP_LEVEL, key=str):
+            b.warn(f"unknown top-level key {key!r} ignored")
 
-        users = frozenset(_str_list(raw.get("users", []), "users"))
-        for u in users:
-            _require_id(u, "user")
-        group_names = set((raw.get("groups") or {}).keys())
-        for g in group_names:
-            _require_id(str(g), "group")
+        users = frozenset(u for u in _str_list(raw.get("users"), "users") if _check_id(b, u, "user"))
+        groups_raw = _mapping(raw.get("groups"), "groups")
+        group_names = {str(g) for g in groups_raw if _check_id(b, str(g), "group")}
 
         groups: dict[str, frozenset[str]] = {}
-        for g, members in (raw.get("groups") or {}).items():
-            groups[str(g)] = frozenset(
-                _subject(m, users, group_names, allow_wildcard=False, where=f"group {g}")
-                for m in _str_list(members, f"groups.{g}")
+        for g in sorted(group_names):
+            members = _str_list(groups_raw[g], f"groups.{g}")
+            groups[g] = frozenset(
+                s for m in members if (s := _subject(b, m, users, group_names, wildcard=False, where=f"group {g}"))
             )
 
-        admins = frozenset(_str_list(raw.get("admins", []), "admins"))
-        for a in admins:
-            if a not in users:
-                raise AclValidationError(f"admin {a!r} is not a declared user")
+        admins: set[str] = set()
+        for a in _str_list(raw.get("admins"), "admins"):
+            if a in users:
+                admins.add(a)
+            else:
+                b.warn(f"admin {a!r} is not a declared user; ignored")
 
+        folders_raw = _mapping(raw.get("folders"), "folders")
+        folder_paths: dict[str, Any] = {}
+        for key, spec in folders_raw.items():
+            path = _norm_path(b, str(key), "folder")
+            if path is not None:
+                folder_paths[path] = spec
         folders: dict[str, FolderSpec] = {}
-        folder_paths = sorted(str(p).strip("/") for p in (raw.get("folders") or {}))
-        for path in folder_paths:
-            spec = (raw.get("folders") or {}).get(path) or (raw.get("folders") or {}).get(path + "/") or {}
+        for path in sorted(folder_paths):
+            spec = _spec(b, folder_paths[path], f"folders.{path}")
             parent = _nearest_folder(PurePosixPath(path).parent, folder_paths)
             folders[path] = FolderSpec(
-                object=_folder_object(path),
-                parent=_folder_object(parent) if parent else None,
-                viewers=frozenset(
-                    _subject(v, users, group_names, allow_wildcard=True, where=f"folder {path}")
-                    for v in _str_list(spec.get("viewers", []), f"folders.{path}.viewers")
+                object=folder_object(path),
+                parent=folder_object(parent) if parent else None,
+                viewers=_subjects(b, spec.get("viewers"), users, group_names, f"folder {path}"),
+                owners=_owners(b, spec.get("owners"), users, f"folder {path}"),
+            )
+            if not (self.docs_dir / path).is_dir():
+                b.warn(f"folder {path!r} is declared but does not exist")
+
+        on_disk = self._list_files(b)
+        doc_specs: dict[str, dict[str, Any]] = {}
+        for key, spec in _mapping(raw.get("documents"), "documents").items():
+            path = _norm_path(b, str(key), "document")
+            if path is None:
+                continue
+            doc_specs[path] = _spec(b, spec, f"documents.{path}")
+            if path not in on_disk:
+                b.warn(f"document {path!r} is declared but does not exist")
+
+        entries: dict[str, SourceEntry] = {}
+        for rel, mtime in on_disk.items():
+            spec = doc_specs.get(rel, {})
+            folder = _nearest_folder(PurePosixPath(rel).parent, folders)
+            title = spec.get("title")
+            entries[rel] = SourceEntry(
+                ref=SourceDocumentRef(source=self.name, source_doc_id=rel, modified_at=mtime),
+                acl=AclSpec(
+                    viewers=_subjects(b, spec.get("viewers"), users, group_names, f"document {rel}"),
+                    owners=_owners(b, spec.get("owners"), users, f"document {rel}"),
+                    folder=folder_object(folder) if folder else None,
                 ),
-                owners=frozenset(
-                    _owner(o, users, where=f"folder {path}")
-                    for o in _str_list(spec.get("owners", []), f"folders.{path}.owners")
-                ),
+                title=str(title) if isinstance(title, str) and title.strip() else None,
             )
 
-        documents: dict[str, _DocEntry] = {}
-        for path, spec in (raw.get("documents") or {}).items():
-            spec = spec or {}
-            documents[str(path)] = _DocEntry(
-                viewers=frozenset(
-                    _subject(v, users, group_names, allow_wildcard=True, where=f"document {path}")
-                    for v in _str_list(spec.get("viewers", []), f"documents.{path}.viewers")
-                ),
-                owners=frozenset(
-                    _owner(o, users, where=f"document {path}")
-                    for o in _str_list(spec.get("owners", []), f"documents.{path}.owners")
-                ),
-                title=spec.get("title"),
-            )
+        principals = Principals(users=users, groups=groups, admins=frozenset(admins), folders=folders)
+        return SourceSnapshot(principals=principals, entries=entries, warnings=tuple(b.warnings))
 
-        principals = Principals(users=users, groups=groups, admins=admins, folders=folders)
-        return Manifest(principals=principals, documents=documents)
+    def _load_yaml(self) -> dict[str, Any]:
+        try:
+            text = self.acl_path.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError) as exc:
+            raise AclValidationError(f"cannot read {self.acl_path.name}: {type(exc).__name__}") from exc
+        try:
+            raw = yaml.load(text, Loader=_StrictLoader) or {}  # noqa: S506 (SafeLoader subclass)
+        except yaml.YAMLError as exc:
+            raise AclValidationError(f"{self.acl_path.name} is not valid YAML: {type(exc).__name__}") from exc
+        if not isinstance(raw, dict):
+            raise AclValidationError("acl.yaml must be a mapping")
+        return raw
 
-    # ---------------------------------------------------------------- DocumentSource
-    def principals(self) -> Principals:
-        return self.load_manifest().principals
+    def _list_files(self, b: _Builder) -> dict[str, datetime]:
+        """Regular files under docs/, never following symlinks or junctions (THREAT_MODEL T13)."""
+        root = self.docs_dir.resolve()
+        found: dict[str, datetime] = {}
+        for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
+            keep = []
+            for d in sorted(dirnames):
+                full = os.path.join(dirpath, d)
+                if os.path.islink(full) or os.path.isjunction(full):
+                    b.warn(f"skipped linked directory {_rel(root, full)!r}")
+                else:
+                    keep.append(d)
+            dirnames[:] = keep
+            for f in sorted(filenames):
+                full = os.path.join(dirpath, f)
+                rel = _rel(root, full)
+                if Path(f).suffix.lower() not in SUPPORTED_MIME:
+                    continue
+                if os.path.islink(full):
+                    b.warn(f"skipped symlink {rel!r}")
+                    continue
+                if root not in Path(full).resolve().parents:
+                    b.warn(f"skipped {rel!r}: resolves outside the document root")
+                    continue
+                found[rel] = datetime.fromtimestamp(os.stat(full).st_mtime, tz=UTC)
+        return found
 
-    def list_documents(self) -> Sequence[SourceDocumentRef]:
-        refs: list[SourceDocumentRef] = []
-        for path in sorted(self.docs_dir.rglob("*")):
-            if path.is_file() and path.suffix.lower() in SUPPORTED_MIME:
-                rel = path.relative_to(self.docs_dir).as_posix()
-                mtime = datetime.fromtimestamp(path.stat().st_mtime, tz=UTC)
-                refs.append(SourceDocumentRef(source=self.name, source_doc_id=rel, modified_at=mtime))
-        return refs
-
-    def fetch(self, ref: SourceDocumentRef, manifest: Manifest | None = None) -> SourceDocument:
-        manifest = manifest or self.load_manifest()
-        path = (self.docs_dir / ref.source_doc_id).resolve()
-        if self.docs_dir.resolve() not in path.parents:
+    def fetch(self, entry: SourceEntry) -> SourceDocument:
+        ref = entry.ref
+        root = self.docs_dir.resolve()
+        path = (root / ref.source_doc_id).resolve()
+        if root not in path.parents or (root / ref.source_doc_id).is_symlink():
             raise AclValidationError("document path escapes the source root")
+        size = path.stat().st_size
+        if size > self.max_document_bytes:
+            raise DocumentTooLarge(f"document is {size} bytes; the limit is {self.max_document_bytes}")
         data = path.read_bytes()
         mime = mime_for(ref.source_doc_id)
-        entry = manifest.documents.get(ref.source_doc_id, _DocEntry(frozenset(), frozenset(), None))
-        folder_path = _nearest_folder(PurePosixPath(ref.source_doc_id).parent, list(manifest.principals.folders))
-        acl = AclSpec(
-            viewers=entry.viewers,
-            owners=entry.owners,
-            folder=_folder_object(folder_path) if folder_path else None,
-        )
-        return SourceDocument(
-            ref=ref, title=entry.title or _title(path, data, mime), mime_type=mime, data=data, acl=acl
-        )
+        title = entry.title or _title(path, data, mime)
+        return SourceDocument(ref=ref, title=title, mime_type=mime, data=data, acl=entry.acl)
 
     def changes_since(self, cursor: str | None) -> tuple[Sequence[SourceDocumentRef], str]:
-        # A local folder is cheap to rescan; change detection happens by content/ACL hash in core.ingest.
-        return self.list_documents(), datetime.now(tz=UTC).isoformat()
+        # A local folder is cheap to rescan; change detection is by content hash and tuple diff in core.ingest.
+        return [e.ref for e in self.snapshot().entries.values()], datetime.now(tz=UTC).isoformat()
 
 
 # -------------------------------------------------------------------- helpers
+def folder_object(path: str) -> str:
+    """Injective folder id: a hash of the exact path. Readable ids ('local.hr') collided for 'a/b' vs 'a.b'
+    and for paths differing only in case, merging the two folders' grants (audit sources-parsing#1)."""
+    digest = hashlib.sha256(path.encode("utf-8")).hexdigest()[:32]
+    return f"folder:local.{digest}"
+
+
+def _rel(root: Path, full: str) -> str:
+    return Path(full).relative_to(root).as_posix()
+
+
+def _norm_path(b: _Builder, raw: str, kind: str) -> str | None:
+    path = raw.strip().strip("/")
+    parts = PurePosixPath(path).parts
+    if not path or "\\" in path or any(p in ("", ".", "..") for p in parts):
+        b.warn(f"{kind} path {raw!r} is not a plain relative path; ignored")
+        return None
+    return path
+
+
+def _mapping(value: Any, where: str) -> dict[Any, Any]:
+    if value is None:
+        return {}
+    if not isinstance(value, dict):
+        raise AclValidationError(f"{where} must be a mapping")
+    return value
+
+
+def _spec(b: _Builder, value: Any, where: str) -> dict[str, Any]:
+    if value is None:
+        return {}
+    if not isinstance(value, dict):
+        raise AclValidationError(f"{where} must be a mapping")
+    for key in sorted(set(value) - _SPEC_KEYS, key=str):
+        b.warn(f"unknown key {key!r} in {where} ignored")
+    return value
+
+
 def _str_list(value: Any, where: str) -> list[str]:
+    if value is None:
+        return []
     if not isinstance(value, list) or not all(isinstance(v, str) for v in value):
         raise AclValidationError(f"{where} must be a list of strings")
     return value
 
 
-def _require_id(value: str, kind: str) -> None:
-    if not valid_id(value):
-        raise AclValidationError(f"invalid {kind} id {value!r}")
+def _check_id(b: _Builder, value: str, kind: str) -> bool:
+    if valid_id(value):
+        return True
+    b.warn(f"invalid {kind} id {value!r} ignored")
+    return False
 
 
-def _subject(raw: str, users: frozenset[str], groups: set[str], *, allow_wildcard: bool, where: str) -> str:
+def _subject(
+    b: _Builder, raw: str, users: frozenset[str], groups: set[str], *, wildcard: bool, where: str
+) -> str | None:
     kind, _, ident = raw.partition(":")
-    if kind == "user" and ident == "*" and allow_wildcard:
-        return "user:*"
+    if kind == "user" and ident == "*":
+        if wildcard:
+            return "user:*"
+        b.warn(f"'user:*' is not allowed in {where}; ignored")
+        return None
     if kind == "user" and ident in users:
         return f"user:{ident}"
     if kind == "group" and ident in groups:
         return f"group:{ident}#member"
-    raise AclValidationError(f"unknown principal {raw!r} in {where}")
+    b.warn(f"unknown principal {raw!r} in {where} ignored")
+    return None
 
 
-def _owner(raw: str, users: frozenset[str], *, where: str) -> str:
-    kind, _, ident = raw.partition(":")
-    if kind == "user" and ident in users:
-        return f"user:{ident}"
-    raise AclValidationError(f"owners must be declared users; got {raw!r} in {where}")
+def _subjects(b: _Builder, value: Any, users: frozenset[str], groups: set[str], where: str) -> frozenset[str]:
+    out = (_subject(b, v, users, groups, wildcard=True, where=where) for v in _str_list(value, f"{where} viewers"))
+    return frozenset(s for s in out if s)
 
 
-def _folder_object(path: str) -> str:
-    parts = [p.lower() for p in PurePosixPath(path).parts]
-    ident = "local." + ".".join(parts)
-    if not valid_id(ident):
-        raise AclValidationError(f"folder path {path!r} cannot be used as an id")
-    return f"folder:{ident}"
+def _owners(b: _Builder, value: Any, users: frozenset[str], where: str) -> frozenset[str]:
+    out: set[str] = set()
+    for raw in _str_list(value, f"{where} owners"):
+        kind, _, ident = raw.partition(":")
+        if kind == "user" and ident in users:
+            out.add(f"user:{ident}")
+        else:
+            b.warn(f"owners must be declared users; {raw!r} in {where} ignored")
+    return frozenset(out)
 
 
-def _nearest_folder(directory: PurePosixPath, folder_paths: Sequence[str]) -> str | None:
-    declared = set(folder_paths)
+def _nearest_folder(directory: PurePosixPath, folder_paths: Any) -> str | None:
     for candidate in [directory, *directory.parents]:
         key = candidate.as_posix()
         if key in ("", "."):
             return None
-        if key in declared:
+        if key in folder_paths:
             return key
     return None
 
 
 def _title(path: Path, data: bytes, mime: str) -> str:
     if mime == "text/markdown":
-        m = _TITLE_RE.search(data[:4096].decode("utf-8", errors="ignore"))
+        m = _TITLE_RE.search(data[:4096].decode("utf-8-sig", errors="ignore"))
         if m:
             return m.group(1).strip()
     return path.stem.replace("-", " ").replace("_", " ").title()

@@ -5,7 +5,10 @@ from __future__ import annotations
 from typing import Literal
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+
+MAX_QUESTION_CHARS = 2_000
+MAX_K = 20
 
 
 class Strict(BaseModel):
@@ -13,8 +16,19 @@ class Strict(BaseModel):
 
 
 class QueryRequest(Strict):
-    question: str = Field(min_length=1, max_length=2000)
-    k: int = Field(default=5, ge=1, le=20)
+    question: str = Field(min_length=1, max_length=MAX_QUESTION_CHARS)
+    k: int = Field(default=5, ge=1, le=MAX_K)
+
+    @field_validator("question")
+    @classmethod
+    def _encodable(cls, v: str) -> str:
+        try:
+            v.encode("utf-8")  # a lone surrogate (JSON "\ud800") would crash the embedder (audit robustness#12)
+        except UnicodeEncodeError:
+            raise ValueError("question must be valid Unicode text") from None
+        if not v.strip():
+            raise ValueError("question must not be blank")
+        return v
 
 
 class CitationOut(BaseModel):
@@ -54,16 +68,22 @@ class RemoveGroupMemberRequest(Strict):
 
 class RevokeResponse(BaseModel):
     revoked: bool
-    still_has_access: bool
-    access_path: Literal["none", "company-wide", "folder", "group"]
+    still_has_access: bool | None
+    access_path: Literal["none", "company-wide", "folder", "group", "unknown"]
     note: str
 
 
 class SyncResponse(BaseModel):
+    """Counts only: paths can double as titles of documents the admin cannot view (audit privacy#1).
+    Operators see per-document detail through `nkrag sync`."""
+
     upserted: int
+    acl_updated: int
     unchanged: int
     deleted: int
-    failed: dict[str, str]
+    in_flight: int
+    failed: int
+    warnings: int
 
 
 class DevTokenRequest(Strict):
