@@ -73,6 +73,15 @@ jobs:
       - run: docker compose -f infra/docker-compose.yml up -d --wait
       - run: uv run nkrag migrate
       - run: uv run pytest -m integration
+      - name: Eval (fails on any leak, M4, M7 or M12 failure)
+        run: uv run nkrag eval --side-channel 100
+      - name: Upload eval report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: eval-results
+          path: eval/results/latest.*
+          if-no-files-found: ignore
       - name: Service logs on failure
         if: failure()
         run: docker compose -f infra/docker-compose.yml logs --no-color --tail=200

@@ -32,3 +32,6 @@ eval/results/*.json
 Thumbs.db
 .idea/
 .vscode/
+
+# Generated eval corpus (eval/corpus/generate.py)
+eval/corpus/out/

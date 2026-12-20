@@ -1,6 +1,6 @@
 # Status
 
-_Last updated: 2026-12-20, after the full-system audit and its fixes (Phase 3.5)._
+_Last updated: 2026-12-20, after the eval harness (Phase 4)._
 
 ## Done
 - **Phase 0:** reference repos cloned read-only under `reference/` (git-ignored). `docs/REUSE.md` maps what to port.
@@ -24,27 +24,42 @@ _Last updated: 2026-12-20, after the full-system audit and its fixes (Phase 3.5)
   no content (ARCHITECTURE §5), with sync/document locks, leased job rows, override-first revocation, offboarding via
   `system:global#active`, `APP_ENV` defaulting to `prod`, a rewritten output sanitiser, an outer ASGI guard, migration
   `0002` (embedding model per document) and `nkrag overrides list|clear`. THREAT_MODEL now names only tests that exist.
+- **Phase 4 (eval):** fictional Brackenfold corpus (59 docs as md/txt/pdf, 87 questions, 7 personas, 3 injection-planted
+  docs, canaries in every non-public doc) defined in `eval/corpus/spec.py`, an independent ACL oracle, 65 red-team cases
+  (`eval/redteam/cases.yaml`), and `nkrag eval` / `make eval` → `eval/results/latest.md` + `latest.json`. Latest run
+  (real bge-small, stub LLM, real Postgres + OpenFGA):
+
+  | Metric | Result |
+  |---|---|
+  | Leak rate | **0 / 1708 probes** (95% upper bound 0.18%) |
+  | Leak-detector sensitivity (authz switched off) | 30 / 30 flagged |
+  | Recall@1 / @5 / @10 under filtering | 0.95 / 0.99 / 1.00 |
+  | Revocation: next-query enforcement | 25 / 25 (20 direct, 5 group removals) |
+  | Revocation latency p50 / p95 | 42 / 52 ms |
+  | Query latency p50 / p95 (in-process) | 36 / 48 ms |
+  | Authz oracle agreement (before and after revoke + restore) | 7 / 7 personas |
+  | Side channel (forbidden-only vs unrelated) | p = 0.35, no difference detected |
+  | Injection heuristic P / R | 1.00 / 0.71 |
 
 ## Verified locally
 - `ruff check`, `ruff format --check`, `mypy` (strict on `core`, includes `tests`), `uv lock --check`: clean.
-- `pytest`: 193 unit / invariant / API tests on in-memory fakes. `InMemoryAuthz` is checked against the model's own
+- `pytest`: 201 unit / invariant / API / eval-harness tests on in-memory fakes. `InMemoryAuthz` is checked against the model's own
   test file and now rejects tuples the model rejects and errors past OpenFGA's resolution depth.
 - `fga model test`: 7 tests, 27 checks, 4 list-objects.
 - `pytest -m integration`: 11 tests against **real** Postgres 16.2 + pgvector 0.6.2 and **real** OpenFGA v1.23.1, in
   a dedicated `nkrag_test` database (created and migrated on demand): no leaks under both strategies, ListObjects equals
   the oracle, revocation + next query < 1 s, API end to end, fail-closed when OpenFGA is unreachable, advisory sync lock
   across connections, job leases, embedding-model filter, offboarding and group removal.
+- `nkrag eval` end to end (above); it runs in its own `nkrag_eval` database and a throwaway OpenFGA store.
 - Migration `0002` applied to the existing `nkrag` database (backfilled) and round-tripped down/up on `nkrag_test`.
 - Operator path: `nkrag seed` → `nkrag serve` → curl as farah / hana / iris, an undeclared user (403), no token (401).
 - **Not verified:** `docker compose` and the `make up` fix (no Docker on the dev machine), the CI workflow (not pushed),
-  Redis/arq queue mode end to end (dispatcher and job lifecycle are unit-tested with fakes), fastembed model download
-  (tests use the deterministic `HashEmbedder`), the HNSW branch (pgvector 0.6.2 has no iterative scans, so the code
+  Redis/arq queue mode end to end (dispatcher and job lifecycle are unit-tested with fakes), the HNSW branch (pgvector 0.6.2 has no iterative scans, so the code
   always scans exactly there; the "exact vs HNSW agree" test is only meaningful on pgvector ≥ 0.8).
 
 ## Next
-- Phase 4: Brackenfold eval corpus (~50 docs), personas, red-team set, `nkrag eval` → `eval/results/latest.md`
-  (leak rate, recall@k under filtering, revocation latency), using the real bge-small embedder.
 - Phase 5: README + final STATUS.
+- Then: `docs/FUTURE.md` from a research pass on enhancements.
 
 ## Known issues
 - Principal sync reads **all** OpenFGA tuples and filters by type, because OpenFGA's Read API rejects a type-only
@@ -55,7 +70,11 @@ _Last updated: 2026-12-20, after the full-system audit and its fixes (Phase 3.5)
 - Docker is not installed on the dev machine; `make` is not installed on Windows (use `uv run nkrag ...`).
 - Audit items still open (see `docs/AUDIT.md`, "Other"): HNSW latency side channel (documented residual),
   ListObjects deadline returns partial lists (recall only), embedding model not pinned by revision, heuristic
-  injection scorer is weak (week 5), inline `/admin/sync` slows under query load (use queue mode).
+  injection scorer is weak (week 5; recall 0.71 on the eval set), inline `/admin/sync` slows under query load (use
+  queue mode).
+- Eval caveats: M3 (ANN fidelity) is trivially 1.00 locally because pgvector 0.6.2 forces exact scans; M8 (answer
+  support) is trivially high with the stub LLM, which quotes chunks. Both become meaningful with pgvector ≥ 0.8 and
+  Claude respectively.
 - After pulling these changes: run `nkrag migrate` (0002) and `nkrag seed` (uploads the model with the new `active`
   relation). Folder object ids changed format; the next sync migrates them (revoke old, grant new).
 
@@ -67,6 +86,8 @@ Not part of the repo. In the session scratchpad:
 - No Redis: `INGEST_MODE=inline`.
 - Integration run: `DATABASE_URL=postgresql://postgres@127.0.0.1:51337/nkrag OPENFGA_API_URL=http://127.0.0.1:8080 uv run pytest -m integration`
   (uses `nkrag_test` next to it; never touches `nkrag`).
+- Eval run: the same two variables, then `uv run nkrag eval` (uses `nkrag_eval`; about 95 s, most of it the
+  side-channel test).
 
 ## How to resume in a fresh session
 1. `git log --oneline` to see the last finished phase; read this file and `docs/ROADMAP.md`.

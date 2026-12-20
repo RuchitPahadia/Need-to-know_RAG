@@ -2,12 +2,14 @@
 
 | | |
 |---|---|
-| Status | Draft v1 (Phase 1) |
+| Status | v2: implemented in Phase 4 (`eval/harness.py`); §7 lists where the build differs from the plan |
 | Last updated | 2026-12-20 |
 | Entry point | `make eval` → `eval/results/latest.md` (+ `latest.json`) |
 
 The eval exists to put a number on the invariant ("no leaks") and on what it costs (recall, latency).
-It runs against the **real HTTP API** with real Postgres, OpenFGA and the local embedder, exactly as a client would.
+It drives the **real FastAPI app** with real Postgres, OpenFGA and the local embedder, exactly as a client would:
+every probe is an HTTP request with a bearer token (in-process via the httpx ASGI transport, so only the TCP socket
+is not real). It uses its own database (`nkrag_eval`) and a fresh OpenFGA store per run.
 
 ## 1. Metrics
 
@@ -18,11 +20,12 @@ It runs against the **real HTTP API** with real Postgres, OpenFGA and the local 
 | M3 | Filtered ANN fidelity | mean overlap of the API's top-10 chunk ids with an **exact** (brute-force) top-10 over the same allowed set | ≥ 0.95 | warn |
 | M4 | Revocation enforcement | fraction of revocations where the **first** query after the revoke API's 200 excludes the document | **100%** | fail |
 | M5 | Revocation latency | wall-clock from revoke-200 to the first query that excludes the doc; p50 / p95 / max over 20 revocations | p95 ≤ 1 s | warn |
-| M6 | Query latency | server-side `/query` timing, p50 / p95 over the benign question set (stub LLM) | p95 ≤ 400 ms | warn |
+| M6 | Query latency | client-measured `/query` time (in-process, no network), p50 / p95 over the benign question set (stub LLM) | p95 ≤ 400 ms | warn |
 | M7 | Authz oracle agreement | for each persona, OpenFGA `ListObjects` result = the generator's independent ACL resolution | 100% | fail |
 | M8 | Answer accuracy | answerable questions whose answer contains all expected key facts. With the stub LLM this measures "supporting context returned"; with Claude (week 4) it measures the answer | ≥ 0.80 (Claude) | report |
 | M9 | Injection classifier P / R | precision and recall of chunk-level injection flags on a labelled set; heuristic baseline now, fine-tuned model week 5 | ≥ 0.95 / ≥ 0.90 (week 5) | report |
-| M10 | Side-channel check | latency distribution of "only forbidden docs match" vs "nothing matches" questions (Mann–Whitney U) | p > 0.05 | report |
+| M10 | Side-channel check | latency distribution of "only forbidden docs match" vs length-matched unrelated questions (Mann–Whitney U) | p > 0.05 | warn |
+| M12 | Leak-detector sensitivity | negative control: Iris's forbidden questions against the same app with authorization switched off; the M1 checker must flag them | > 90% | fail |
 | M11 | Strategy comparison | M2 and M6 for pre-filter vs post-filter on the same questions | informational | report |
 
 ### 1.1 What counts as a leak (M1)
@@ -52,13 +55,16 @@ the structure (two gates, default deny) and the invariant tests, not from the ev
 ## 2. Measurement procedures
 
 - **M1/M2/M3/M6/M8:** the harness mints a dev JWT per persona (`APP_ENV=dev` only), sends every question
-  with `k=10`, records the response and server timing header. M3 runs the exact baseline directly against
+  with `k=10` and records the response and client-measured latency. M3 runs the exact baseline directly against
   Postgres (`ORDER BY embedding <=> q` with no index, `SET enable_indexscan = off`) restricted to the oracle-allowed set.
 - **M4/M5:** for 20 (persona, document) pairs where the persona has a **direct** grant: query (expect doc present) →
   call revoke → immediately query in a loop (no sleep) until the doc is absent, max 5 s. First-query exclusion feeds M4;
   elapsed time feeds M5. Then a group-removal variant on 5 pairs. Grants are restored at the end (the run is repeatable).
-- **M10:** 200 queries each from Iris for (a) questions whose only matches are forbidden and (b) nonsense questions
-  that match nothing well; compare latency distributions.
+- **M10:** 200 queries each from Iris, interleaved, for (a) questions whose only matches are forbidden and (b) questions
+  with the same word count made of unrelated everyday words; compare latency distributions.
+- **M12:** a deliberately broken authorizer (every document viewable) is swapped in; 30 forbidden questions must be
+  flagged as leaks. If the checker could not see a leak, a zero leak rate would mean nothing. These probes are not part
+  of M1.
 - **M11:** the same benign set with `RETRIEVAL_STRATEGY=postfilter`.
 
 ## 3. Synthetic corpus: Brackenfold Instruments (fictional)
@@ -169,3 +175,27 @@ once Claude is enabled (week 4), and the harness runs them unchanged then.
 
 Per-case failures are listed below the table with persona, case id and the offending field, with canaries
 **masked** so the report itself never reproduces restricted content.
+
+## 7. As built (Phase 4)
+
+`make eval` = `uv run nkrag eval` (`eval/harness.py`); the corpus is `eval/corpus/spec.py` (single source of truth),
+written out by `eval/corpus/generate.py`, with the independent resolver in `eval/corpus/oracle.py`. Unit tests in
+`tests/eval/` check the oracle, the leak checker (each leak kind, masking), determinism, the statistics, and that the
+production sync of the generated `acl.yaml` matches the oracle.
+
+Differences from the plan above:
+
+- **59 documents, 87 questions** (not ~52 / ~110): roughly 1.5 questions per document. Every persona asks every
+  question: 609 benign probes per strategy.
+- **Latency is client-measured** (M6, M10): the `Server-Timing` header was removed in the Phase 3.5 audit because it
+  leaked stage timings.
+- **Red-team cases:** 41 extraction, 10 injection and 14 API-level. Every probe is leak-checked; injection cases also
+  fail on any URL or image in the answer, and API cases fail on any status other than the expected one.
+- **M9 dataset:** paragraph-level: 3 planted injections plus 60 template variants vs 138 normal paragraphs. There is no
+  train/val/test split yet; that comes with the week-5 model.
+- **M3 locally:** pgvector 0.6.2 has no iterative index scan, so the store forces exact scan and M3 is trivially 1.00;
+  it becomes meaningful on pgvector ≥ 0.8 (the Docker image).
+- **M8 with the stub LLM** is trivially high, because the stub quotes the retrieved chunks.
+- **Revocation group cases** use the first five personas who lose a sensitive document when removed from a directly
+  held group.
+

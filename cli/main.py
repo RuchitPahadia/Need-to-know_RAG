@@ -220,6 +220,25 @@ def overrides_clear(
     typer.echo(f"removed {run(go())} override(s); run `nkrag sync` to re-apply the source's grants")
 
 
+@app.command("eval")
+def eval_(
+    side_channel: int = typer.Option(200, help="Queries per arm for the latency side-channel test"),
+    postfilter: bool = typer.Option(True, help="Also run the benign set with the post-filter strategy"),
+) -> None:
+    """Run the eval (docs/EVALUATION.md) and write eval/results/latest.md. Exit 1 on any leak or hard failure.
+
+    Uses its own database (nkrag_eval next to DATABASE_URL) and a fresh OpenFGA store; application data is untouched."""
+    from eval.harness import run_eval, write_report
+
+    result = run(run_eval(_fresh_settings(), side_channel_n=side_channel, postfilter=postfilter))
+    path = write_report(result)
+    for m in result.metrics:
+        typer.echo(f"{m.status:6} {m.name}: {m.value}")
+    typer.echo(f"report: {path}")
+    if result.failed:
+        raise typer.Exit(1)
+
+
 @app.command()
 def serve(host: str = "127.0.0.1", port: int = 8000) -> None:
     """Run the API (uvicorn)."""
