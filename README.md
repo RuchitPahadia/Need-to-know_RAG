@@ -111,7 +111,7 @@ It has been through a 35-agent audit (149 findings, 131 fixed; [docs/AUDIT.md](d
 `docker compose` and CI (developed without Docker, against native Postgres and OpenFGA), queue mode end to end, and
 the HNSW path, which needs pgvector ≥ 0.8. Google Drive is designed but stubbed, and Claude is wired but has never
 been called. Details, known issues and how to resume are in [docs/STATUS.md](docs/STATUS.md); the plan is in
-[docs/ROADMAP.md](docs/ROADMAP.md).
+[docs/ROADMAP.md](docs/ROADMAP.md), and researched next steps are in [docs/FUTURE.md](docs/FUTURE.md).
 
 ## Builds on Drive_Orchestrator
 

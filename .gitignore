@@ -35,3 +35,7 @@ Thumbs.db
 
 # Generated eval corpus (eval/corpus/generate.py)
 eval/corpus/out/
+
+# Deep-research working files (the distilled result is docs/FUTURE.md)
+research_notes/
+reports/

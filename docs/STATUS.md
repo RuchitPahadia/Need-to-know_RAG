@@ -43,6 +43,8 @@ _Last updated: 2026-12-20, after the README (Phase 5). Weeks 1–2 of `docs/ROAD
 - **Phase 5:** `README.md` (problem, architecture diagram, eval table, quickstart, status, Drive_Orchestrator lineage);
   `make seed` now runs `make migrate` first so `make up && make seed && make eval` works on a fresh stack. The README's
   query snippet was smoke-tested against the local stand-in.
+- **Research:** `docs/FUTURE.md`, a prioritised enhancement list from a research pass, checked against what the repo
+  already does and fitted into the roadmap. The full cited report is in `docs/research/`.
 
 ## Verified locally
 - `ruff check`, `ruff format --check`, `mypy` (strict on `core`, includes `tests`), `uv lock --check`: clean.
@@ -61,11 +63,14 @@ _Last updated: 2026-12-20, after the README (Phase 5). Weeks 1–2 of `docs/ROAD
   always scans exactly there; the "exact vs HNSW agree" test is only meaningful on pgvector ≥ 0.8).
 
 ## Next
-- `docs/FUTURE.md`: a research pass on enhancements and new features (in progress).
+- Small, high-value items from `docs/FUTURE.md` (P0): answer-cache keying rule, DB role split for the embedding and
+  chunk-text columns, StreamedListObjects, API CSP header, eval on pgvector 1.0.
+- Connector permission-sync research (FUTURE §4) before week 3; that research track was stopped before it produced
+  results.
 - Roadmap week 3: Google Drive connector (`GoogleDriveSource`, Changes API, OAuth + token encryption per REUSE.md).
 - Week 4: switch the answer step to Claude (needs `ANTHROPIC_API_KEY` and the owner's go-ahead), re-run the eval;
   M8 and the injection cases become meaningful then.
-- Week 5: train the injection classifier (beat P/R 1.00 / 0.71). Week 6: minimal web UI.
+- Week 5: benchmark off-the-shelf injection classifiers before fine-tuning (FUTURE #9). Week 6: minimal web UI.
 - Owner decisions open: install Docker (to verify `make up`, compose and CI), push to GitHub, Drive auth model
   (per-user OAuth vs domain-wide delegation), Claude model choice.
 
