@@ -31,7 +31,8 @@ from core.types import Candidate, ChunkHit, ChunkRecord, DocumentRecord, RelTupl
 log = get_logger(__name__)
 
 _DOC_COLUMNS = (
-    "id, source, source_doc_id, title, mime_type, content_sha256, acl_sha256, status, chunk_count, embedding_model"
+    "id, source, source_doc_id, title, mime_type, content_sha256, acl_sha256, status, chunk_count, embedding_model, "
+    "scorer_fingerprint"
 )
 _HNSW_EF_SEARCH_MAX = 1000  # pgvector's upper bound
 
@@ -112,12 +113,14 @@ class PgStore:
             await conn.execute(
                 """
                 INSERT INTO documents (id, source, source_doc_id, title, mime_type, content_sha256,
-                                       acl_sha256, status, chunk_count, embedding_model, indexed_at)
-                VALUES (%s, %s, %s, %s, %s, %s, %s, 'active', %s, %s, now())
+                                       acl_sha256, status, chunk_count, embedding_model, scorer_fingerprint,
+                                       indexed_at)
+                VALUES (%s, %s, %s, %s, %s, %s, %s, 'active', %s, %s, %s, now())
                 ON CONFLICT (id) DO UPDATE SET
                     title = EXCLUDED.title, mime_type = EXCLUDED.mime_type,
                     content_sha256 = EXCLUDED.content_sha256, status = 'active',
                     chunk_count = EXCLUDED.chunk_count, embedding_model = EXCLUDED.embedding_model,
+                    scorer_fingerprint = EXCLUDED.scorer_fingerprint,
                     indexed_at = now(), updated_at = now()
                 """,
                 (
@@ -130,6 +133,7 @@ class PgStore:
                     doc.acl_sha256,
                     len(chunks),
                     doc.embedding_model,
+                    doc.scorer_fingerprint,
                 ),
             )
             await conn.execute("DELETE FROM chunks WHERE document_id = %s", (doc.id,))

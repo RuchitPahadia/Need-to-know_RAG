@@ -45,6 +45,27 @@ class InjectionScorer(Protocol):
     def score(self, text: str) -> float: ...
 
 
+def scorer_fingerprint(scorer: object | None) -> str:
+    """A stable id for the scorer that produced a document's chunk scores.
+
+    Stored per document and part of the 'unchanged' check, so switching scorers (e.g. setting
+    INJECTION_MODEL_PATH) re-ingests already-ingested documents instead of keeping stale scores.
+    Order: an explicit `fingerprint`; a combiner's `scorers` (joined); the scorer's `name`; its class.
+    """
+    if scorer is None:
+        return "none"
+    fp = getattr(scorer, "fingerprint", None)
+    if isinstance(fp, str) and fp:
+        return fp
+    parts = getattr(scorer, "scorers", None)
+    if isinstance(parts, (list, tuple)) and parts:
+        return "max(" + ",".join(scorer_fingerprint(p) for p in parts) + ")"
+    name = getattr(scorer, "name", None)
+    if isinstance(name, str) and name:
+        return name
+    return f"{type(scorer).__module__}.{type(scorer).__qualname__}"
+
+
 class JobDispatcher(Protocol):
     """Hands a recorded content job to a worker (worker/queue.py). Core never imports the queue library."""
 
@@ -91,6 +112,10 @@ class IngestService:
         self.chunk_target = chunk_target_tokens
         self.chunk_overlap = chunk_overlap_tokens
         self.job_lease_s = job_lease_s
+
+    @property
+    def scorer_fp(self) -> str:
+        return scorer_fingerprint(self.scorer)
 
     # ================================================================ full sync
     async def sync(self, source: DocumentSource, dispatcher: JobDispatcher | None = None) -> SyncReport:
@@ -176,6 +201,7 @@ class IngestService:
                     and rec.status == "active"
                     and rec.content_sha256 == content_sha
                     and rec.embedding_model == self.embedder.model_name
+                    and rec.scorer_fingerprint == self.scorer_fp  # "" (pre-0003 rows) => rescored once
                 ):
                     grants = pending_grants.get(source_doc_id, frozenset())
                     if grants or source_doc_id in narrowed:
@@ -187,7 +213,7 @@ class IngestService:
                         report.unchanged.append(source_doc_id)
                     continue
 
-                key = f"upsert:{source.name}:{source_doc_id}:{content_sha}:{self.embedder.model_name}"
+                key = f"upsert:{source.name}:{source_doc_id}:{content_sha}:{self.embedder.model_name}:{self.scorer_fp}"
                 job_id = await self.store.create_job(
                     "upsert", source.name, source_doc_id, key, lease_s=self.job_lease_s
                 )
@@ -283,6 +309,7 @@ class IngestService:
                 content_sha256=hashlib.sha256(doc.data).hexdigest(),
                 acl_sha256=existing.acl_sha256 if existing else "",
                 embedding_model=self.embedder.model_name,
+                scorer_fingerprint=self.scorer_fp,
             ),
             records,
         )

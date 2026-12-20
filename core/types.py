@@ -104,6 +104,7 @@ class DocumentRecord:
     status: str = "active"
     chunk_count: int = 0
     embedding_model: str = ""
+    scorer_fingerprint: str = ""  # injection scorer that produced the chunk scores; "" = unknown
 
 
 @dataclass(frozen=True)
