@@ -65,7 +65,33 @@ def windows(text: str, size: int = WINDOW_CHARS, hard: int = HARD_SPLIT_CHARS) -
             cur = piece
     if cur:
         out.append(cur)
-    return out or [text]
+    return merge_short(out) or [text]
+
+
+MIN_WINDOW_CHARS = 120  # a window shorter than this (heading, banner, sign-off) is merged into a neighbour
+
+
+def merge_short(ws: list[str], min_chars: int = MIN_WINDOW_CHARS) -> list[str]:
+    """Merge every window shorter than `min_chars` into the following window (the last one into the previous).
+
+    A lone heading or "Do not forward this document." line scored on its own is a few tokens of imperative or
+    security vocabulary with no benign context, which is where most false positives on real documents came from.
+    """
+    out: list[str] = []
+    carry = ""
+    for w in ws:
+        cur = f"{carry} {w}" if carry else w
+        if len(cur) < min_chars:
+            carry = cur
+        else:
+            out.append(cur)
+            carry = ""
+    if carry:
+        if out:
+            out[-1] = f"{out[-1]} {carry}"
+        else:
+            out.append(carry)
+    return out
 
 
 def rescale(p: float, threshold: float) -> float:
