@@ -75,7 +75,7 @@ Change:
   with it. That is the right least-privilege choice for a photo uploader, and the wrong one for
   "answer questions over the company's existing documents". We need `drive.readonly` (content +
   `permissions`), or for a Workspace deployment a domain-wide-delegated service account. This will
-  be decided in week 3 (ADR to be written then); the stub in this session documents both options.
+  decided: per-user OAuth (ADR-0011); the stub documents both options.
 - Per-user OAuth reads the Drive **as that user**. For a company index we want a single indexing
   identity plus per-document permission lists, *not* one index per user. See ARCHITECTURE §8.
 

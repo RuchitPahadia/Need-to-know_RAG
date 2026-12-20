@@ -3,7 +3,7 @@
 Design (docs/ARCHITECTURE.md §8, docs/REUSE.md §2.1-2.3):
 - Auth: either per-user OAuth (ported from Drive_Orchestrator: offline access, `state` CSRF cookie,
   AES-256-GCM encrypted tokens with key id + AAD, 5-minute proactive refresh) or a Workspace service
-  account with domain-wide delegation. Decision pending (PRD Q1). Scope: `drive.readonly`, not `drive.file`.
+  account with domain-wide delegation. Decided: per-user OAuth (ADR-0011). Scope: `drive.readonly`, not `drive.file`.
 - list_documents: `files.list(q="trashed = false", fields="nextPageToken, files(id, name, mimeType,
   md5Checksum, modifiedTime, parents)")`; Google Docs exported as text/plain.
 - ACL mapping from `permissions.list(fileId, fields="permissions(type, role, emailAddress, domain)")`:

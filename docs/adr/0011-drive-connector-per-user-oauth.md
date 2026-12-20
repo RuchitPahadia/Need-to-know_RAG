@@ -5,7 +5,7 @@
 
 ## Context
 The Google Drive connector (`GoogleDriveSource`, ADR-0008, designed and stubbed) needs an authentication
-model. ROADMAP week 3 flags the choice (PRD Q1); REUSE §2.2 and ARCHITECTURE §8 note the tension it creates.
+model. ROADMAP week 3 flags the choice (PRD Q1); REUSE §2.2 notes the tension it creates (see also ARCHITECTURE §8).
 Two shapes are on the table:
 - **Per-user OAuth** (`drive.readonly`): each user authorizes the app, which then reads Drive **as that user**.
 - **Workspace service account with domain-wide delegation:** one indexing identity reads the whole domain.
@@ -15,11 +15,14 @@ from a settled decision.
 
 ## Decision
 - The Drive connector will authenticate **per-user via OAuth** with the `drive.readonly` scope (content plus the
-  `permissions` resource), reusing the OAuth connect/callback and token handling ported from Drive_Orchestrator
+  `permissions` resource), reusing the OAuth connect/callback and token handling to be ported from Drive_Orchestrator
   (REUSE §2.1–2.2). The `access_type=offline` + `prompt=consent` + CSRF-`state` pattern from REUSE §2.2 is kept.
 - We will **not** use a Workspace domain-wide-delegated service account in this phase.
 - Per-document access control still comes from Drive's own `permissions` resource, mapped to `AclSpec` → OpenFGA
-  tuples exactly as ADR-0008 / ARCHITECTURE §8 describe (`user`/`group`/`domain`/`anyone`, inherited folder parents).
+  tuples as designed in `core/sources/google_drive.py`: each file's *effective* permissions via `permissionDetails`
+  (`inherited` / `inheritedFrom`), not a walk over folder `parents`, which over-grants under limited-access folders
+  (AUDIT sources-parsing#11); `domain` maps only for the company domain and `anyone` is ignored unless the org
+  allows public sharing.
   The authentication choice does not change where ACLs come from.
 
 ## Alternatives considered

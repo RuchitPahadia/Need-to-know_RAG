@@ -137,7 +137,8 @@ Reference hardware for all targets: a 4-core / 16 GB laptop or a 4 vCPU / 8 GB V
 - **A1.** The source system's ACLs are the source of truth. We mirror them; we never widen them.
 - **A2.** Document-level granularity is acceptable to users (see non-goals).
 - **Q1.** For Google Drive (week 3): per-user OAuth or a Workspace service account with domain-wide
-  delegation? The second fits a company index far better, but needs a Workspace admin. Decision needed in week 3.
+  delegation? The second fits a company index far better, but needs a Workspace admin. **Decided 2026-12-20:
+  per-user OAuth (ADR-0011).**
 - **Q2.** Default Claude model: the code defaults to `claude-opus-5-5`; `claude-haiku-5-5` costs ~40× less per query.
   The owner should decide this in week 4 using answer-accuracy numbers from the eval.
 - **Q3.** Should admins be able to query "as" another user to debug ACLs? Deferred: it's an impersonation feature

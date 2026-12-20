@@ -12,7 +12,7 @@ paid, outward network call, which is not reversible once sent. This ADR records 
 
 ## Decision
 - The default answer-step LLM **stays `StubLLM`**. `ClaudeLLM` is used only when `LLM_PROVIDER=claude` **and**
-  `ANTHROPIC_API_KEY` is set; otherwise `build_llm` falls back to the stub with a warning (`core/llm.py`,
+  `ANTHROPIC_API_KEY` is set; otherwise `build_llm` returns the stub (with a warning when `LLM_PROVIDER=claude` but no key is set) (`core/llm.py`,
   `core/config.py:claude_enabled`). No code or config was changed by this ADR.
 - **No paid Claude API call or smoke test was made this sprint.** Faced with an ambiguous instruction and the owner
   unavailable, the safe default — not making an irreversible outward, paid call — was taken.
@@ -27,7 +27,7 @@ paid, outward network call, which is not reversible once sent. This ADR records 
   and was never requested. Rejected.
 
 ## Consequences
-- Eval and CI remain fully offline and deterministic; "answer accuracy" with the stub still measures retrieval
+- Eval and CI remain offline and deterministic by default (the eval calls Claude only if the environment enables it); "answer accuracy" with the stub still measures retrieval
   support, not generation (ADR-0007, EVALUATION M8). No sprint spend on the Claude API.
 - The live `ClaudeLLM` path stays unverified by a real call. Watch: the first smoke test is an open follow-up that
   needs the owner's explicit go-ahead; the ambiguous YES/NO line should be re-confirmed, not re-guessed.
