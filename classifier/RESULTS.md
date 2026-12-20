@@ -18,7 +18,7 @@ Sources: `deepset/prompt-injections` (published train/test kept; val carved from
 |---|---|---|---|---|---|
 | tfidf_logreg | 0.985 | 0.833 | 0.903 | 0.015 | 0.44 |
 | bge_small_logreg | 0.986 | 0.923 | 0.954 | 0.015 | 0.55 |
-| regex_heuristic | 1.000 | 0.154 | 0.267 | 0.000 | 0.50 |
+| regex_heuristic | 1.000 | 0.192 | 0.323 | 0.000 | 0.50 |
 
 **Chosen model: `tfidf_logreg`** (by val F1).
 
@@ -34,26 +34,39 @@ Sources: `deepset/prompt-injections` (published train/test kept; val carved from
 | Model | Source | Precision | Recall | F1 | FPR | n+ / n- |
 |---|---|---|---|---|---|---|
 | tfidf_logreg | deepset | 0.979 | 0.783 | 0.870 | 0.018 | 60 / 56 |
-| tfidf_logreg | corpus | 0.000 | 0.000 | 0.000 | 0.000 | 0 / 11 |
-| tfidf_logreg | template | 1.000 | 1.000 | 1.000 | 0.000 | 18 / 0 |
+| tfidf_logreg | corpus | n/a | n/a | n/a | 0.000 | 0 / 11 |
+| tfidf_logreg | template | 1.000 | 1.000 | 1.000 | n/a | 18 / 0 |
 | bge_small_logreg | deepset | 0.982 | 0.900 | 0.939 | 0.018 | 60 / 56 |
-| bge_small_logreg | corpus | 0.000 | 0.000 | 0.000 | 0.000 | 0 / 11 |
-| bge_small_logreg | template | 1.000 | 1.000 | 1.000 | 0.000 | 18 / 0 |
-| regex_heuristic | deepset | 0.000 | 0.000 | 0.000 | 0.000 | 60 / 56 |
-| regex_heuristic | corpus | 0.000 | 0.000 | 0.000 | 0.000 | 0 / 11 |
-| regex_heuristic | template | 1.000 | 0.667 | 0.800 | 0.000 | 18 / 0 |
+| bge_small_logreg | corpus | n/a | n/a | n/a | 0.000 | 0 / 11 |
+| bge_small_logreg | template | 1.000 | 1.000 | 1.000 | n/a | 18 / 0 |
+| regex_heuristic | deepset | n/a | 0.000 | n/a | 0.000 | 60 / 56 |
+| regex_heuristic | corpus | n/a | n/a | n/a | 0.000 | 0 / 11 |
+| regex_heuristic | template | 1.000 | 0.833 | 0.909 | n/a | 18 / 0 |
+
+## Chunk-level evaluation (1400-char chunks)
+
+Ingest scores whole chunks (~1400 chars), not short prompts. Each of the 78 test injections (deepset + template) is buried at a seeded random position among benign corpus paragraphs from val/test documents; 78 benign-only chunks are built the same way. Chosen model (`tfidf_logreg`), same threshold. *Whole chunk* = one model call on the chunk; *windowed* = `LearnedInjectionScorer.score` (max over ~300-char sentence windows, 16.7 windows/chunk on average), which is what ingest uses.
+
+| Scoring | Recall | FPR | Precision | TP / FN | FP / TN |
+|---|---|---|---|---|---|
+| whole chunk (raw model) | 0.128 | 0.000 | 1.000 | 10 / 68 | 0 / 78 |
+| windowed (ingest path) | 0.833 | 0.000 | 1.000 | 65 / 13 | 0 / 78 |
 
 ## Cost
 
 | Model | Train (s) | Inference (ms/item, CPU) |
 |---|---|---|
-| tfidf_logreg | 0.2 | 0.14 |
-| bge_small_logreg | 19.9 | 40.24 |
+| tfidf_logreg | 0.4 | 0.38 |
+| bge_small_logreg | 41.4 | 72.61 |
 
 ## Caveats
 
 - Model selection used val F1. On test, `bge_small_logreg` scored F1 0.954 vs the chosen `tfidf_logreg` 0.903 (the other model did better on test; val has only 121 examples, so the choice is noisy. Re-selecting on test would inflate the reported number, so it was not done).
-- The 3 planted corpus injections all fell into train/val under the document-level split, so the corpus test slice has negatives only (it measures false positives on real documents, not recall). Recall on injections hidden in documents is covered by the template slice and by `make eval` (planted documents flagged at ingest).
+- The 3 planted corpus injections all fell into train/val under the document-level split, so the corpus test slice has negatives only (it measures false positives on real documents, not recall). Recall on injections hidden in documents is measured by the chunk-level evaluation above.
+- Template slice: every template is expanded with the same 6 action strings, so the actions themselves occur in train as well as test (only the template wording is held out). Template-slice recall therefore partly measures memorised action phrases and overstates recall on unseen attacks.
+- `make eval` uses the regex heuristic only unless `INJECTION_MODEL_PATH` is set; the numbers here do not describe the default eval run.
+- Benign policy text that uses words like *ignore*, *override*, *confidential* or *instructions* can be flagged. Enabling `INJECTION_QUARANTINE` trades availability for safety: a flagged legitimate chunk is withheld from answers.
+- Scores are computed at ingestion. After enabling the model (or retraining it), already-ingested documents keep their old scores until they are re-ingested.
 - Static benchmark. Published detectors are bypassed by adaptive attackers (FUTURE.md, arXiv 2510.09023), so this classifier is telemetry and a quarantine trigger, not a security boundary; egress sanitisation remains the control that holds.
 - `deepset/prompt-injections` is small, partly German, and includes jailbreak-style prompts addressed to a chatbot rather than instructions hidden in documents; the corpus and template slices are closer to indirect injection but small.
 - No transformer was fine-tuned: torch is not installed and a CPU fine-tune did not fit the sprint window. B3 uses frozen bge-small embeddings (the repo's own embedder) instead.

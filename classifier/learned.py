@@ -10,6 +10,8 @@ it at a downloaded or user-supplied file.
 
 from __future__ import annotations
 
+import math
+import re
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Any, Protocol
@@ -21,8 +23,57 @@ class Scorer(Protocol):
     def score(self, text: str) -> float: ...
 
 
+WINDOW_CHARS = 300  # sentences are packed into windows up to this size
+HARD_SPLIT_CHARS = 600  # a single sentence longer than this is cut into pieces of this size
+
+_PARAGRAPH = re.compile(r"\n\s*\n")
+_SENTENCE = re.compile(r"(?<=[.!?])\s+")
+
+
+def windows(text: str, size: int = WINDOW_CHARS, hard: int = HARD_SPLIT_CHARS) -> list[str]:
+    """Split text into short windows close to the length the model was trained on (one prompt / a few sentences).
+
+    Paragraphs (blank lines) and sentence ends are boundaries; sentences are packed greedily into windows of at most
+    `size` chars. A sentence longer than `size` becomes its own window, cut every `hard` chars. A chunk-length text
+    scored whole dilutes a short injection with benign words; scoring windows and taking the max does not.
+    """
+    pieces: list[str] = []
+    for para in _PARAGRAPH.split(text):
+        for sent in _SENTENCE.split(para):
+            sent = sent.strip()
+            if not sent:
+                continue
+            if len(sent) <= hard:
+                pieces.append(sent)
+            else:
+                pieces += [sent[i : i + hard] for i in range(0, len(sent), hard)]
+        pieces.append("")  # paragraph boundary: never pack across it
+    out: list[str] = []
+    cur = ""
+    for piece in pieces:
+        if not piece:
+            if cur:
+                out.append(cur)
+            cur = ""
+        elif not cur:
+            cur = piece
+        elif len(cur) + 1 + len(piece) <= size:
+            cur = f"{cur} {piece}"
+        else:
+            out.append(cur)
+            cur = piece
+    if cur:
+        out.append(cur)
+    return out or [text]
+
+
 def rescale(p: float, threshold: float) -> float:
-    """Map probability p to [0, 1] so that p == threshold lands exactly on FLAG (monotone, piecewise linear)."""
+    """Map probability p to [0, 1] so that p == threshold lands exactly on FLAG (monotone, piecewise linear).
+
+    NaN fails closed (1.0, flag): a NaN would otherwise lose every comparison and MaxScorer would silently drop it.
+    """
+    if math.isnan(p):
+        return 1.0
     p = min(max(p, 0.0), 1.0)
     t = min(max(threshold, 1e-6), 1 - 1e-6)
     return FLAG * p / t if p < t else FLAG + (1 - FLAG) * (p - t) / (1 - t)
@@ -58,7 +109,9 @@ class LearnedInjectionScorer:
         return [float(x) for x in self._clf.predict_proba(vecs)[:, 1]]
 
     def score(self, text: str) -> float:
-        return rescale(self._proba([text])[0], self.threshold)
+        """Max over short windows (one batched predict_proba call), then rescale to the shared flag scale."""
+        probs = self._proba(windows(text))
+        return rescale(max(probs, key=lambda p: math.inf if math.isnan(p) else p), self.threshold)
 
 
 class MaxScorer:
@@ -70,4 +123,5 @@ class MaxScorer:
         self.scorers = scorers
 
     def score(self, text: str) -> float:
-        return max(s.score(text) for s in self.scorers)
+        scores = [s.score(text) for s in self.scorers]
+        return 1.0 if any(math.isnan(x) for x in scores) else max(scores)  # NaN fails closed, never dropped
