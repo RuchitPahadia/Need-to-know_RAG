@@ -50,7 +50,7 @@ flowchart LR
     end
 
     subgraph Worker["worker/ (arq)"]
-        W[ingest_document<br/>delete_document<br/>sync_source]
+        W[ingest_document<br/>content only]
     end
 
     PG[(PostgreSQL 17<br/>+ pgvector)]
@@ -214,7 +214,8 @@ type document
 
 type system
   relations
-    define admin: [user]
+    define active: [user]
+    define admin: [user] and active
 ```
 
 | Concept | Tuple(s) | Example |
@@ -224,7 +225,8 @@ type system
 | Nested group | `group:G2#member member group:G1` | everyone in `managers` is in `all-staff` |
 | Folder inheritance | `folder:F parent document:D` + grants on F | docs in `/hr/` inherit `group:hr` viewers |
 | Company-wide | `user:* viewer document:D` | the employee handbook |
-| Admin | `user:sam admin system:global` | may call `/admin/*` |
+| Active user | `user:iris active system:global` | may call the API at all (offboarding, THREAT_MODEL T18) |
+| Admin | `user:sam admin system:global` (and active) | may call `/admin/*` |
 
 The model is **additive only**: no `but not` exclusions. Google Drive and most file systems are additive, so
 the mapping stays one-to-one, and exclusions make "why can't X see this?" much harder to explain.
@@ -235,69 +237,95 @@ The model's tests live in `authz/model.fga.yaml` and run with `fga model test` (
 
 ## 5. Ingestion path
 
+The rule every step serves: **at no point may the system be more permissive than the source.** This section was
+redesigned after the full-system audit (docs/AUDIT.md), which found that the original per-document job design let a
+parse failure block a revocation and let a group grant open a document before that document's own revocation ran.
+
+### 5.1 A sync, in phases
+
 ```mermaid
 sequenceDiagram
     autonumber
-    participant Admin as Admin / scheduler
-    participant API as api
-    participant R as Redis (arq)
-    participant W as worker
+    participant Admin as Admin / CLI
+    participant I as IngestService (api or CLI process)
     participant S as DocumentSource
     participant PG as Postgres
     participant F as OpenFGA
+    participant W as worker (queue mode)
 
-    Admin->>API: POST /admin/sync {source}
-    API->>PG: INSERT ingestion_jobs(kind=sync)
-    API->>R: enqueue sync_source(job_id)
-    R->>W: sync_source
-    W->>S: list_documents()  (id, version, content hash, ACL)
-    W->>PG: diff against documents table
-    loop each new/changed doc
-        W->>PG: INSERT ingestion_jobs(upsert, idempotency_key) ON CONFLICT DO NOTHING
-        W->>R: enqueue ingest_document(job_id)
+    Admin->>I: sync(source)
+    I->>PG: advisory lock sync:{source} (409 if held)
+    I->>S: snapshot()  (principals + every document's ACL, validated once)
+    Note over I,F: Phase 1: revocations only, no content needed
+    I->>F: delete principal tuples no longer in the source
+    I->>PG: removed documents: status='deleted'
+    I->>F: removed documents: delete all tuples
+    I->>PG: removed documents: purge chunks
+    I->>F: every remaining document: delete tuples its new ACL lacks
+    Note over I,F: Phase 2: principal grants (users active, groups, folders, admins)
+    I->>F: write principal tuples, then re-check overrides
+    Note over I,W: Phase 3: content and document grants
+    alt content unchanged
+        I->>F: write document grants (re-check overrides)
+    else new / changed content or embedding model
+        I->>PG: create_job (lease) or report in_flight
+        I->>W: dispatch (queue) or run inline
+        W->>PG: lock doc:{source}:{path}
+        W->>S: snapshot() again, fetch bytes
+        W->>W: parse → chunk → embed (thread)
+        W->>PG: one transaction: document + chunks
+        W->>F: grants last, then re-check overrides
+        W->>S: snapshot() again: apply any ACL change made meanwhile
     end
-    loop each doc missing from source
-        W->>R: enqueue delete_document(job_id)
-    end
-
-    R->>W: ingest_document
-    W->>S: fetch(doc) bytes + ACL
-    W->>W: parse → chunk → embed (+ injection score)
-    Note over W,F: ACL narrowing is applied first, content after, grants last
-    W->>F: delete tuples no longer in ACL (revocations first)
-    W->>PG: one transaction: upsert document, replace chunks
-    W->>F: write tuples newly in ACL (grants last)
-    W->>PG: set acl_sha256 + indexed_at, job succeeded
 ```
 
-Ordering rules (each covered by a test):
-1. **Revocations before content, grants after content.** A crash between steps leaves the system *more*
-   restrictive than the source, never less.
-2. A brand-new document's chunks are written before any tuple exists, so they are invisible until the
-   grants land (default deny).
-3. **Deletes are immediate for reads.** `delete_document` first sets `documents.status='deleted'` (retrieval
-   filters `status='active'`), then deletes tuples, then deletes chunks.
-4. Chunk replacement for a changed document runs in one transaction: readers see the old or the new
-   version, never a mix.
-5. Unknown principals in an ACL (a user or group the source doesn't define) fail the job; the document
-   is not ingested. Fail closed.
+Ordering rules (each covered by a test, THREAT_MODEL T11):
+1. **All revocations first, and they need no content.** Principal deletes, removals and per-document tuple deletes
+   run before any parsing or embedding, so a document whose new content cannot be parsed still loses access.
+2. **Principal grants after every document revocation.** Adding a user to a group in the same edit that takes a
+   document away from that group never exposes the document in between.
+3. A brand-new document's chunks are written before any tuple exists, so they are invisible until the grants land.
+4. **Removal is immediate for reads and idempotent.** `status='deleted'` first (retrieval filters `status='active'`),
+   then tuples, then chunks. A removal interrupted half way is finished by the next sync.
+5. Chunk replacement runs in one transaction: readers see the old or the new version, never a mix.
+6. **Manifest errors narrow, never widen.** An unknown principal, a wildcard where none is allowed, a bad id or an
+   unknown key is dropped with a warning (the rest of the sync, including its revocations, proceeds). A structurally
+   broken `acl.yaml` (not a mapping, duplicate keys, wrong section types) or a missing document root aborts the sync
+   before it changes anything.
 
-`LocalFolderSource` reads `sample_data/docs/**` and `sample_data/acl.yaml`:
+### 5.2 Concurrency and jobs
+
+- **One sync per source** (Postgres advisory lock; `LockBusy` → API 409, CLI exit 1).
+- **One writer per document** (`doc:{source}:{path}` lock). A content job reads the source only after taking the
+  lock and re-reads it after embedding, so a job that waited in the queue never applies a stale ACL.
+- **Job rows** (`ingestion_jobs`): key `upsert:{source}:{doc}:{content_sha}:{embedding_model}`; a row that is
+  `queued`/`running` blocks duplicates for its lease (`JOB_LEASE_S`, 900 s) and is then reclaimable. Every exit path
+  (success, error, cancellation, dispatch failure) finishes the row. See ADR-0003 (amended).
+- **Embedding model** is stored per document; a different model counts as changed content, and search filters on it.
+
+### 5.3 Revocation overrides and grant writes
+
+An admin revocation writes the `acl_overrides` row **before** deleting the tuple. Every grant write (principal or
+document) re-reads the overrides **after** writing and deletes any granted tuple that is now overridden. Whichever
+of a concurrent revoke and grant finishes last, the revocation wins.
+
+`LocalFolderSource` reads `sample_data/docs/**` and `sample_data/acl.yaml` (format in `core/sources/local.py`):
 
 ```yaml
-users: [iris, eli, farah, hana, sam]
-groups:
-  all-staff: { members: ["group:engineering", "group:finance", "group:hr"] }
-  engineering: { members: [eli, iris] }
-  finance: { members: [farah] }
-  hr: { members: [hana] }
+users: [iris, eli, farah, hana, sam]          # becomes user:<id> active system:global (offboarding, T18)
 admins: [sam]
+groups:
+  all-staff: ["group:engineering", "group:interns", "group:finance", "group:hr", "user:sam"]
+  engineering: ["user:eli"]
 folders:
-  hr/: { viewers: ["group:hr"] }
+  hr: { viewers: ["group:hr"] }                # folder object id: folder:local.<sha256(path)[:32]>
 documents:
   handbook.md: { viewers: ["user:*"] }
   hr/salary-bands.md: { viewers: ["user:farah"] }      # plus group:hr through the folder
 ```
+
+Paths must be plain relative paths; symlinks, junctions and files resolving outside the root are skipped with a
+warning; documents over `MAX_DOCUMENT_BYTES` (20 MB) or PDFs over 2,000 pages are refused.
 
 ## 6. Query path and retrieval algorithm
 
@@ -442,11 +470,12 @@ sequenceDiagram
     participant U as User (iris)
 
     A->>API: POST /admin/acl/revoke {user: iris, document_id}
-    API->>F: Check(sam, admin, system:global)  (403 if not)
-    API->>F: Write(deletes: user:iris viewer document:D)
+    API->>F: Check(sam, admin, system:global)  (403 and an audited denial if not)
+    API->>PG: INSERT acl_overrides (first: a concurrent grant write will undo itself)
+    API->>F: Write(deletes: user:iris viewer|owner document:D)
     F-->>API: committed (Postgres datastore, synchronous)
     API->>F: Check(iris, viewer, D, HIGHER_CONSISTENCY)
-    API->>PG: INSERT acl_events(still_has_access)
+    API->>PG: INSERT acl_events(still_has_access, NULL if the check failed)
     API-->>A: 200 {revoked: true, still_has_access: false}
     U->>API: POST /query (next request)
     API->>F: ListObjects(iris…, HIGHER_CONSISTENCY) → D absent
@@ -456,15 +485,19 @@ sequenceDiagram
 - **No permission cache anywhere in our code**, and OpenFGA reads use `HIGHER_CONSISTENCY`, which bypasses
   its check/list caches. The next query after the delete commits therefore reflects it. The cost is
   ~1 ListObjects per query (a few ms at our scale), and it is measured in the eval.
-- **Revoking through a group:** `DELETE group:hr#member user:hana` uses the same path; `still_has_access`
-  catches the case where the user also has a direct grant.
+- **Revoking through a group:** `DELETE group:hr#member user:hana` uses the same path. Its `still_has_access`
+  answers "is the user still a *member*" (through a nested group); document access through other groups or folders
+  is not evaluated, and the user may keep it.
 - **Keeping the source in step:** the source system is the source of truth. A revoke via the API is the fast
   path (incident response), and the next sync must not quietly re-grant it. The revoke is therefore
   also recorded in `acl_overrides`, a deny-list that the sync applies when computing tuples, for every source.
   The response tells the admin to fix the source too (edit `acl.yaml`, or the Drive sharing settings).
-  An override is cleared by an admin, or automatically once the source no longer grants the access.
+  An override is cleared by an admin (`nkrag overrides clear --user … --object …`, audited), or automatically once
+  the source no longer grants the access. `nkrag overrides list` shows them.
   This is the only place a "deny" exists, and it lives outside OpenFGA, applied at sync time, so the
   authorization model stays additive.
+- **Offboarding:** removing a user from the source's `users:` list deletes `user:<id> active system:global` at
+  the next sync, and the API then refuses that user's tokens (403), including for company-wide documents.
 - **Source-originated revocation (Drive, week 3):** Changes API poll every 60 s → `ingest_document` with the new ACL →
   revocations-first ordering (§5). Target p95 ≤ 2 min.
 
@@ -474,14 +507,17 @@ sequenceDiagram
 class DocumentSource(Protocol):
     name: str
 
-    def list_documents(self) -> Iterable[SourceDocumentRef]: ...  # id, version/etag, modified_at
-    def fetch(self, ref: SourceDocumentRef) -> SourceDocument: ...  # bytes, mime, title, AclSpec
-    def principals(self) -> Principals: ...  # users, groups, memberships
-    def changes_since(self, cursor: str | None) -> tuple[list[Change], str]: ...  # incremental sync
+    def snapshot(self) -> SourceSnapshot: ...  # principals + {path: SourceEntry(ref, AclSpec, title)} + warnings
+    def fetch(self, entry: SourceEntry) -> SourceDocument: ...  # bytes, mime, title, AclSpec
+    def changes_since(self, cursor: str | None) -> tuple[Sequence[SourceDocumentRef], str]: ...  # incremental
 ```
 
-- **LocalFolderSource** (this session): `list_documents` walks the folder; ACLs and groups come from `acl.yaml`;
-  `changes_since` compares mtimes and hashes against the `documents` table.
+A snapshot is read and validated **once** per sync, so every document in it is judged against the same principals
+(no time-of-check gap between documents). `snapshot()` raises `AclValidationError` for a structurally broken source
+and `SourceUnavailable` when it cannot be read; either aborts the sync before anything changes.
+
+- **LocalFolderSource** (this session): `snapshot` walks `docs/` and reads `acl.yaml` (strict loader, drop-and-warn
+  for bad entries, §5.1 rule 6); `changes_since` lists the snapshot (no incremental state yet).
 - **GoogleDriveSource** (designed, stubbed): `files.list` + `changes.list(startPageToken)` for
   incremental sync, `permissions.list` per file (type `user` → `user:<email>`, `group` → `group:<email>`,
   `domain`/`anyone` → `user:*`, inherited folder permissions → `folder:` parents). Group membership
@@ -503,15 +539,19 @@ class LLM(Protocol):
 
 
 class AuthzClient(Protocol):
-    async def list_viewable_documents(self, user: str) -> ListResult: ...  # ids + truncated flag
-    async def batch_check(self, user: str, document_ids: Sequence[UUID]) -> dict[UUID, bool]: ...
-    async def write(self, writes: Sequence[Tuple], deletes: Sequence[Tuple]) -> None: ...
-    async def check(self, user: str, relation: str, obj: str) -> bool: ...
+    async def list_viewable_documents(self, user_id: str) -> ViewableDocuments: ...  # ids + truncated flag
+    async def batch_check(self, user_id: str, relation: str, objects: Sequence[str]) -> dict[str, bool]: ...
+    async def check(self, subject: str, relation: str, obj: str) -> bool: ...
+    async def read_tuples(self, obj: str) -> set[RelTuple]: ...  # "type:" reads every object of a type
+    async def write(self, *, writes: Sequence[RelTuple] = (), deletes: Sequence[RelTuple] = ()) -> None: ...
 
 
-class VectorStore(Protocol):
-    async def search(self, q: np.ndarray, k: int, allowed: Sequence[UUID] | None) -> list[ChunkHit]: ...
-    async def replace_document_chunks(self, doc: DocumentRecord, chunks: Sequence[ChunkRecord]) -> None: ...
+class Store(Protocol):  # core/store.py; PgStore and MemoryStore
+    async def search_candidates(self, q, k, allowed, *, unfiltered=False, model=None) -> list[Candidate]: ...
+    async def load_hits(self, candidates: Sequence[Candidate]) -> list[ChunkHit]: ...  # re-checks status='active'
+    async def replace_document(self, doc: DocumentRecord, chunks: Sequence[ChunkRecord]) -> None: ...  # one txn
+    def lock(self, name: str, *, wait: bool = True) -> AbstractAsyncContextManager[None]: ...  # advisory lock
+    async def create_job(self, kind, source, source_doc_id, key, *, lease_s=900) -> UUID | None: ...
 ```
 
 Every interface has an in-memory implementation used by unit tests. Integration tests run the real

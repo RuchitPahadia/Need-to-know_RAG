@@ -147,3 +147,13 @@ def test_oversized_documents_are_refused(tmp_path: Path) -> None:
 def test_bom_is_not_part_of_the_title(tmp_path: Path) -> None:
     src = _write(tmp_path, "users: [a]\n", {"bom.md": "\ufeff# Real Title\n\nbody"})
     assert src.fetch(src.snapshot().entries["bom.md"]).title == "Real Title"
+
+
+def test_nul_bytes_never_reach_the_store(tmp_path: Path) -> None:
+    from core.chunking import chunk_text
+    from core.parsing import parse
+
+    src = _write(tmp_path, "users: [a]\n", {"nul.md": "# Ti\x00tle\n\nbody\x00text"})
+    doc = src.fetch(src.snapshot().entries["nul.md"])
+    assert "\x00" not in doc.title
+    assert all("\x00" not in c.text for c in chunk_text(parse(doc.data, doc.mime_type), 60, 10))

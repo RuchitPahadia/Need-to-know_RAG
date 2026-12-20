@@ -205,7 +205,8 @@ class LocalFolderSource:
             raise DocumentTooLarge(f"document is {size} bytes; the limit is {self.max_document_bytes}")
         data = path.read_bytes()
         mime = mime_for(ref.source_doc_id)
-        title = entry.title or _title(path, data, mime)
+        # NUL is not storable in Postgres text (audit postgres-store#2); titles are capped for display.
+        title = (entry.title or _title(path, data, mime)).replace("\x00", "")[:300] or path.name
         return SourceDocument(ref=ref, title=title, mime_type=mime, data=data, acl=entry.acl)
 
     def changes_since(self, cursor: str | None) -> tuple[Sequence[SourceDocumentRef], str]:

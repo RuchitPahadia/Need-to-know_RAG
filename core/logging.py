@@ -23,6 +23,9 @@ def _drop_sensitive(_: Any, __: str, event_dict: MutableMapping[str, Any]) -> Mu
 
 def configure_logging(level: str = "INFO") -> None:
     logging.basicConfig(format="%(message)s", level=level)
+    # Third-party clients log request bodies and URLs at DEBUG (questions, document text): never below WARNING.
+    for noisy in ("anthropic", "httpx", "httpcore", "openfga_sdk", "arq", "urllib3"):
+        logging.getLogger(noisy).setLevel(logging.WARNING)
     structlog.configure(
         processors=[
             structlog.contextvars.merge_contextvars,

@@ -194,3 +194,18 @@ async def test_dev_token_route_only_exists_in_dev(services: Services) -> None:
 async def _post(app: object, path: str, body: dict[str, str]) -> httpx.Response:
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://t") as c:  # type: ignore[arg-type]
         return await c.post(path, json=body)
+
+
+def test_no_route_can_grant_access(services: Services) -> None:
+    """T14: grants come only from the source system; the API can revoke, never grant."""
+    paths = set(create_app(services=services).openapi()["paths"])
+    assert "/admin/acl/revoke" in paths
+    assert not [p for p in paths if "grant" in p.lower() or "share" in p.lower()]
+
+
+def test_responses_carry_no_vectors() -> None:
+    """T15: embeddings are as sensitive as text and never leave through the API."""
+    from api.schemas import CitationOut, DocumentOut, QueryResponse
+
+    for model in (QueryResponse, CitationOut, DocumentOut):
+        assert not [f for f in model.model_fields if "embed" in f or "vector" in f]

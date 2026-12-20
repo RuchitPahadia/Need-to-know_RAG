@@ -313,3 +313,52 @@ def _ids(services: Services, path: str) -> list[UUID]:
     store = services.store
     assert isinstance(store, MemoryStore)
     return [d.id for d in store.docs.values() if d.source_doc_id == path]
+
+
+# ---------------------------------------------------------------- each gate on its own (audit tests#4, #2)
+class AllowAllBatchCheck(InMemoryAuthz):
+    """Gate 2 broken open: every BatchCheck says yes. Gate 1 (the pre-filter) must still hold alone."""
+
+    async def batch_check(self, user_id: str, relation: str, objects: Sequence[str]) -> dict[str, bool]:
+        return dict.fromkeys(objects, True)
+
+
+@pytest.mark.parametrize("user", sorted(SAMPLE_ALLOWED))
+async def test_gate_one_alone_prevents_leaks(settings: Settings, user: str) -> None:
+    svc = memory_services(settings, authz=AllowAllBatchCheck())
+    await svc.ingest.sync(LocalFolderSource(SAMPLE))
+    path_of = paths_for(svc)
+    for question in ("salary bands", "workforce reduction plan", "Q3 financial results", "roadmap Kestrel"):
+        assert_no_leak(user, await svc.answers.answer(user, question, 10, strategy="prefilter"), path_of)
+
+
+async def test_a_deleted_document_is_excluded_even_while_its_tuples_remain(services: Services) -> None:
+    """status='deleted' is the first step of removal: it must hide the document before untupling."""
+    store = services.store
+    assert isinstance(store, MemoryStore)
+    (bands,) = _ids(services, "hr/salary-bands.md")
+    await store.mark_deleted(bands)  # tuples and chunks still present: a crash right after this step
+    path_of = paths_for(services)
+    for strategy in ("prefilter", "postfilter"):
+        result = await services.answers.answer("hana", "salary bands", 10, strategy=strategy)
+        assert "hr/salary-bands.md" not in {path_of(c.document_id) for c in result.citations}
+
+
+async def test_ingest_logs_and_errors_never_contain_document_text(
+    settings: Settings, tmp_path: object, capsys: pytest.CaptureFixture[str]
+) -> None:
+    import shutil
+    from pathlib import Path
+
+    root = Path(str(tmp_path)) / "src"
+    shutil.copytree(SAMPLE, root)
+    (root / "docs" / "broken.pdf").write_bytes(b"%PDF-1.4 BFI-SECRET-CANARY not really a pdf")
+    configure_logging("DEBUG")
+    capsys.readouterr()
+    svc = memory_services(settings)
+    report = await svc.ingest.sync(LocalFolderSource(root))
+    out = capsys.readouterr().out
+    assert "broken.pdf" in report.failed
+    for needle in ("BFI-SECRET-CANARY", "BFI-SAL-7Q2X", "BFI-RIF-3K8M", "118,750", "Kestrel"):
+        assert needle not in out
+        assert needle not in str(report.failed)

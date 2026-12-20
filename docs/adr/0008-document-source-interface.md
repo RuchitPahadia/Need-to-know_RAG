@@ -9,11 +9,14 @@ versions, content, and an ACL over users, groups and folders. Drive is the targe
 but a local source is needed to build and test everything offline.
 
 ## Decision
-- `DocumentSource` protocol: `list_documents()`, `fetch(ref)`, `principals()`, `changes_since(cursor)`
-  (ARCHITECTURE §8). Sources emit a normalised `AclSpec` (viewers, owners, parent folder) that the ingest
+- `DocumentSource` protocol: `snapshot()`, `fetch(entry)`, `changes_since(cursor)` (ARCHITECTURE §8). *Amended after
+  the audit:* `list_documents()` + `principals()` + a per-document manifest read became one validated `snapshot()`,
+  so a sync judges every document against the same principals and reads the manifest once. Sources emit a normalised `AclSpec` (viewers, owners, parent folder) that the ingest
   pipeline turns into OpenFGA tuples; no source writes tuples itself.
 - **LocalFolderSource:** a folder of `.md/.txt/.pdf` plus `acl.yaml` declaring users, groups (nestable), admins,
-  folder viewers and per-document viewers. Validation rejects unknown principals (fail closed).
+  folder viewers and per-document viewers. *Amended:* an unknown principal or bad entry is dropped with a warning
+  (dropping a grant only narrows access); only a structurally broken manifest aborts. Aborting on any error was
+  "fail-stale": one typo blocked every revocation in the same sync.
 - **GoogleDriveSource:** class with the full interface, raising `NotImplementedError`, plus a design note covering
   the permission mapping and the Changes API. Implemented in week 3.
 

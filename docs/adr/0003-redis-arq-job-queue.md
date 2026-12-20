@@ -1,6 +1,6 @@
 # 0003. Redis + arq for ingestion jobs; job state lives in Postgres
 
-- Status: Accepted
+- Status: Accepted (amended after the full-system audit, see docs/AUDIT.md)
 - Date: 2026-12-20
 
 ## Context
@@ -9,11 +9,15 @@ arq or RQ. Drive_Orchestrator used BullMQ with retries, exponential backoff and 
 
 ## Decision
 Use **arq** on Redis, with Postgres as the system of record for jobs:
-- arq functions `sync_source`, `ingest_document`, `delete_document`; `max_tries = 3`, exponential backoff
-  (5 s, 10 s, 20 s); after the last try the job row goes to `dead` (our DLQ).
-- arq `_job_id` = the job's idempotency key, so duplicate enqueues are dropped; the `ingestion_jobs.idempotency_key`
-  unique constraint is the durable guard.
-- A thin `JobQueue` adapter (`enqueue(kind, job_id)`) is the only place that imports arq.
+- One arq function, `ingest_document(job_id, source_doc_id)` (content only); `max_tries = 3`, exponential backoff
+  (5 s, 10 s, 20 s), 600 s timeout; after the last try the job row goes to `dead` (our DLQ). Revocations and deletions
+  never go through the queue: sync applies them synchronously before any content work (ARCHITECTURE §5).
+- `ingestion_jobs.idempotency_key` (`upsert:{source}:{doc}:{content_sha}:{embedding_model}`) is the durable guard.
+  The ACL is *not* in the key: the job reads the current ACL from the source when it runs.
+- Each dispatch uses a **fresh** arq `_job_id`. Reusing the row id made arq silently drop a re-dispatch while the
+  previous run's result was still kept (found in the audit). A `None` from `enqueue_job` raises, and the row is
+  marked failed.
+- A thin `ArqDispatcher` (`worker/queue.py`) is the only place that imports arq.
 - `INGEST_MODE=inline` runs the same functions synchronously for tests and the CLI. It is explicit, never a silent fallback.
 
 ## Why arq over RQ
@@ -25,7 +29,11 @@ Use **arq** on Redis, with Postgres as the system of record for jobs:
 ## Risks
 - arq is in **maintenance-only mode** upstream (still released: 0.28.0, April 2026). Mitigation: the adapter boundary
   plus Postgres-held job state make a swap (SAQ, Streaq, or Postgres `SKIP LOCKED`) a contained change of about one file.
-- Redis is not the record. If Redis loses jobs, a periodic reconciler re-enqueues `queued` rows older than 5 minutes.
+- Redis is not the record. **Amended after the audit:** there is no reconciler. Instead, `queued`/`running` rows carry
+  a **lease** (`JOB_LEASE_S`, 900 s, longer than the job timeout); a later sync may reclaim an expired row and
+  dispatch it again. Every exit path of a job, cancellation included, finishes the row. A job lost in Redis therefore
+  delays a *content* update by at most one lease plus one sync interval. It can never delay a revocation, because
+  revocations do not use the queue.
 
 ## Alternatives considered
 - *RQ:* mature and actively maintained, but sync/fork-based (above).

@@ -63,6 +63,8 @@ access any other documents, and must not claim to.
 Answer concisely. Cite the documents you used. If the documents do not contain the answer, say that
 you could not find it in the documents available to this employee, and do not guess."""
 
+MAX_TOKENS = 16_000
+TRUNCATED_TEXT = "I could not complete an answer to this question. Try a narrower question."
 REFUSAL_TEXT = "I can't help with that request."
 
 
@@ -93,7 +95,9 @@ class ClaudeLLM:
         ]
         response = await self._client.beta.messages.create(
             model=self.model,
-            max_tokens=4096,
+            # Thinking is always on for this model and counts against max_tokens: 4096 could be spent
+            # entirely on thinking, leaving no answer (audit injection-llm#3).
+            max_tokens=MAX_TOKENS,
             system=SYSTEM_PROMPT,
             output_config={"effort": self.effort},
             # Refusal fallbacks (server-side): on a policy decline the API re-runs on a fallback model.
@@ -120,7 +124,13 @@ class ClaudeLLM:
                     cited.append(handle)
             if markers:
                 text_parts.append("".join(f"[{h}]" for h in dict.fromkeys(markers)))
-        return DraftAnswer(text="".join(text_parts).strip(), cited_handles=tuple(dict.fromkeys(cited)))
+        text = "".join(text_parts).strip()
+        if getattr(response, "stop_reason", None) == "max_tokens":
+            log.warning("llm_truncated", model=self.model)
+            if not text:
+                return DraftAnswer(text=TRUNCATED_TEXT, cited_handles=())
+            text += "\n\n(The answer was cut short.)"
+        return DraftAnswer(text=text, cited_handles=tuple(dict.fromkeys(cited)))
 
 
 def build_llm(settings: Settings) -> LLM:
