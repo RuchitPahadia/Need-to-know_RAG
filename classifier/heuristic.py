@@ -86,7 +86,7 @@ def _forget_override(text: str) -> bool:
 
 
 class HeuristicInjectionScorer:
-    name = "heuristic-v1"
+    name = "heuristic-v2"
 
     def score(self, text: str) -> float:
         """Noisy-OR of matched signals: 1 - Π(1 - w)."""

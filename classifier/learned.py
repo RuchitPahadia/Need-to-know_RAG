@@ -31,12 +31,16 @@ _PARAGRAPH = re.compile(r"\n\s*\n")
 _SENTENCE = re.compile(r"(?<=[.!?])\s+")
 
 
-def windows(text: str, size: int = WINDOW_CHARS, hard: int = HARD_SPLIT_CHARS) -> list[str]:
+def windows(text: str, size: int = WINDOW_CHARS, hard: int = HARD_SPLIT_CHARS, *, merge: bool = False) -> list[str]:
     """Split text into short windows close to the length the model was trained on (one prompt / a few sentences).
 
     Paragraphs (blank lines) and sentence ends are boundaries; sentences are packed greedily into windows of at most
     `size` chars. A sentence longer than `size` becomes its own window, cut every `hard` chars. A chunk-length text
     scored whole dilutes a short injection with benign words; scoring windows and taking the max does not.
+
+    `merge=True` also folds windows shorter than MIN_WINDOW_CHARS into a neighbour. Scoring does NOT merge: merging
+    dilutes a short injection between short benign lines (chunk recall 0.833 -> 0.705). Short benign lines (banners,
+    headings) are handled by training on both window forms of real documents instead (see classifier/train.py).
     """
     pieces: list[str] = []
     for para in _PARAGRAPH.split(text):
@@ -65,7 +69,7 @@ def windows(text: str, size: int = WINDOW_CHARS, hard: int = HARD_SPLIT_CHARS) -
             cur = piece
     if cur:
         out.append(cur)
-    return merge_short(out) or [text]
+    return (merge_short(out) if merge else out) or [text]
 
 
 MIN_WINDOW_CHARS = 120  # a window shorter than this (heading, banner, sign-off) is merged into a neighbour

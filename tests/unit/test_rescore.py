@@ -38,9 +38,9 @@ def _scores(store: MemoryStore) -> list[float]:
 def test_fingerprints_are_stable_and_distinct() -> None:
     h = HeuristicInjectionScorer()
     assert scorer_fingerprint(None) == "none"
-    assert scorer_fingerprint(h) == scorer_fingerprint(HeuristicInjectionScorer()) == "heuristic-v1"
+    assert scorer_fingerprint(h) == scorer_fingerprint(HeuristicInjectionScorer()) == "heuristic-v2"
     combo = MaxScorer(h, FlagEverything())
-    assert scorer_fingerprint(combo) == "max(heuristic-v1,learned:test-flag-all)"
+    assert scorer_fingerprint(combo) == "max(heuristic-v2,learned:test-flag-all)"
     assert scorer_fingerprint(combo) != scorer_fingerprint(MaxScorer(h))
 
 
@@ -66,7 +66,7 @@ async def test_same_scorer_skips_and_a_new_scorer_rescores(settings: Settings, s
     assert len(changed.upserted) == 8
     assert changed.unchanged == []
     assert min(_scores(store)) >= 0.5  # every chunk carries the new scorer's score
-    assert {d.scorer_fingerprint for d in store.docs.values()} == {"max(heuristic-v1,learned:test-flag-all)"}
+    assert {d.scorer_fingerprint for d in store.docs.values()} == {"max(heuristic-v2,learned:test-flag-all)"}
 
     again = await svc.ingest.sync(src)
     assert again.upserted == []

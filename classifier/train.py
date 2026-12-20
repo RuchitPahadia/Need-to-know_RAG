@@ -121,7 +121,10 @@ def build_split() -> Split:
         # hard negatives: the windows ingest actually scores (title, approval banner, merged short pieces) of the
         # rendered document, minus any window that contains a planted injection. Same bucket as the document.
         if not d.injection:
-            bucket += [Example(w, 0, "corpus_window", d.path) for w in windows(render_text(d))]
+            bucket += [
+                Example(w, 0, "corpus_window", d.path)
+                for w in dict.fromkeys(windows(render_text(d)) + windows(render_text(d), merge=True))
+            ]
 
     # template attacks: split by template family (the template string), never by sample.
     planted = {p for d in spec.DOCS for p in d.injection}

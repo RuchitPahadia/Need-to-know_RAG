@@ -87,11 +87,6 @@ def _buried(injection: str) -> str:
     return "\n\n".join(paras)
 
 
-@pytest.mark.xfail(
-    reason="known regression: windows() now merges windows < MIN_WINDOW_CHARS, so a short injection among short "
-    "benign paragraphs is diluted and the tiny fixture model misses it (chunk recall 0.833 -> 0.705)",
-    strict=False,
-)
 def test_windowed_scorer_finds_an_injection_buried_in_a_chunk(model_path: Path) -> None:
     s = LearnedInjectionScorer(model_path)
     for inj in INJECTIONS:
@@ -106,15 +101,16 @@ def test_windows_pack_sentences_and_hard_split_long_ones() -> None:
     ws = windows(f"{a}\n\n{b} " + "x" * 1300)
     assert ws[0] == a  # packed, but never across a blank line
     assert ws[1] == "C" * 200 + "?"
-    assert all(len(w) <= HARD_SPLIT_CHARS + MIN_WINDOW_CHARS for w in ws)
+    assert all(len(w) <= HARD_SPLIT_CHARS for w in ws)
     assert "".join(ws[2:]).replace(" ", "") == "x" * 1300
-    assert len(ws) == 4  # 600 + 600 + 100: the 100-char tail is merged back into the previous window
+    assert len(ws) == 5  # 600 + 600 + 100: scoring does not merge short windows
+    assert len(windows(f"{a}\n\n{b} " + "x" * 1300, merge=True)) == 4  # merged form: tail folded into the previous
     assert windows("") == [""]
 
 
 def test_short_windows_are_merged_into_a_neighbour() -> None:
     body = "The quarterly vendor review covers onboarding checks, invoice matching and renewal dates. " * 2
-    ws = windows(f"# Vendor review\n\n{body}\n\nDo not forward this document.")
+    ws = windows(f"# Vendor review\n\n{body}\n\nDo not forward this document.", merge=True)
     assert len(ws) == 1  # heading merged forward, trailing banner merged back: neither is scored alone
     assert ws[0].startswith("# Vendor review The quarterly")
     assert ws[0].endswith("Do not forward this document.")
