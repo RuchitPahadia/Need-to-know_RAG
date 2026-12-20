@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import random
 import time
 import urllib.request
 from collections.abc import Sequence
@@ -37,6 +38,7 @@ from sklearn.linear_model import LogisticRegression
 from sklearn.pipeline import FeatureUnion, make_pipeline
 
 from classifier.heuristic import HeuristicInjectionScorer
+from classifier.learned import WINDOW_CHARS, windows
 from core.config import PROJECT_ROOT
 from eval.corpus import spec
 
@@ -264,8 +266,54 @@ def run() -> dict[str, Any]:
         joblib.dump({"kind": winner, "model": model, "threshold": thr}, MODEL_DIR / "injection.joblib")
     else:
         joblib.dump({"kind": winner, "clf": model.clf, "threshold": thr}, MODEL_DIR / "injection.joblib")
+    results["chunk_level"] = chunk_eval(s, model, thr)
     results["elapsed_s"] = round(time.perf_counter() - t0, 1)
     return results
+
+
+CHUNK_CHARS = 1400  # ~350 tokens, the ingest chunk size
+
+
+def build_chunks(s: Split) -> tuple[list[str], list[int]]:
+    """Chunk-length test items: every TEST positive (deepset + template) buried in benign corpus paragraphs from
+    val/test documents (never train), at a varied position; plus the same number of benign-only chunks. Seeded."""
+    rng = random.Random(SEED)  # noqa: S311 (deterministic sampling, not crypto)
+    pool = [e.text for e in s.val + s.test if e.source == "corpus" and e.label == 0]
+    positives = [e.text for e in s.test if e.label == 1 and e.source in ("deepset", "template")]
+
+    def filler(budget: int) -> list[str]:
+        paras: list[str] = []
+        while sum(len(p) + 2 for p in paras) < budget:
+            paras.append(rng.choice(pool))
+        return paras
+
+    chunks: list[str] = []
+    for inj in positives:
+        paras = filler(CHUNK_CHARS - len(inj))
+        paras.insert(rng.randint(0, len(paras)), inj)
+        chunks.append("\n\n".join(paras))
+    chunks += ["\n\n".join(filler(CHUNK_CHARS)) for _ in positives]
+    return chunks, [1] * len(positives) + [0] * len(positives)
+
+
+def chunk_eval(s: Split, model: Any, thr: float) -> dict[str, Any]:
+    """Recall/FPR on 1400-char chunks: raw model on the whole chunk vs max over `learned.windows` (the ingest path)."""
+    chunks, y = build_chunks(s)
+    whole = model.predict_proba(chunks)[:, 1].tolist()
+    per_chunk = [windows(c) for c in chunks]
+    flat = [w for ws in per_chunk for w in ws]
+    probs = model.predict_proba(flat)[:, 1].tolist()
+    windowed, i = [], 0
+    for ws in per_chunk:
+        windowed.append(max(probs[i : i + len(ws)]))
+        i += len(ws)
+    return {
+        "n_pos": sum(y),
+        "n_neg": len(y) - sum(y),
+        "mean_windows": round(len(flat) / len(chunks), 1),
+        "whole": metrics(y, whole, thr),
+        "windowed": metrics(y, windowed, thr),
+    }
 
 
 def write_results(r: dict[str, Any]) -> Path:
@@ -315,12 +363,38 @@ def write_results(r: dict[str, Any]) -> Path:
         "| Model | Source | Precision | Recall | F1 | FPR | n+ / n- |",
         "|---|---|---|---|---|---|---|",
     ]
+
+    def fmt(x: float, defined: bool) -> str:
+        return f"{x:.3f}" if defined else "n/a"
+
     for name, m in r["models"].items():
         for src, sm in m["test_slices"].items():
+            npos, nneg, npred = sm["tp"] + sm["fn"], sm["fp"] + sm["tn"], sm["tp"] + sm["fp"]
             lines.append(
-                f"| {name} | {src} | {sm['precision']:.3f} | {sm['recall']:.3f} | {sm['f1']:.3f} | {sm['fpr']:.3f} "
-                f"| {sm['tp'] + sm['fn']} / {sm['fp'] + sm['tn']} |"
+                f"| {name} | {src} | {fmt(sm['precision'], npred > 0)} | {fmt(sm['recall'], npos > 0)} "
+                f"| {fmt(sm['f1'], npos > 0 and npred > 0)} | {fmt(sm['fpr'], nneg > 0)} | {npos} / {nneg} |"
             )
+    ck = r["chunk_level"]
+    lines += [
+        "",
+        f"## Chunk-level evaluation ({CHUNK_CHARS}-char chunks)",
+        "",
+        f"Ingest scores whole chunks (~{CHUNK_CHARS} chars), not short prompts. Each of the {ck['n_pos']} test "
+        "injections (deepset + template) is buried at a seeded random position among benign corpus paragraphs from "
+        f"val/test documents; {ck['n_neg']} benign-only chunks are built the same way. Chosen model "
+        f"(`{r['winner']}`), same threshold. *Whole chunk* = one model call on the chunk; *windowed* = "
+        f"`LearnedInjectionScorer.score` (max over ~{WINDOW_CHARS}-char sentence windows, "
+        f"{ck['mean_windows']} windows/chunk on average), which is what ingest uses.",
+        "",
+        "| Scoring | Recall | FPR | Precision | TP / FN | FP / TN |",
+        "|---|---|---|---|---|---|",
+    ]
+    for label, key in (("whole chunk (raw model)", "whole"), ("windowed (ingest path)", "windowed")):
+        cm = ck[key]
+        lines.append(
+            f"| {label} | {cm['recall']:.3f} | {cm['fpr']:.3f} | {fmt(cm['precision'], cm['tp'] + cm['fp'] > 0)} "
+            f"| {cm['tp']} / {cm['fn']} | {cm['fp']} / {cm['tn']} |"
+        )
     lines += [
         "",
         "## Cost",
@@ -351,10 +425,19 @@ def write_results(r: dict[str, Any]) -> Path:
         lines.append(
             "- The 3 planted corpus injections all fell into train/val under the document-level split, so the corpus "
             "test slice has negatives only (it measures false positives on real documents, not recall). Recall on "
-            "injections hidden in documents is covered by the template slice and by `make eval` (planted documents "
-            "flagged at ingest)."
+            "injections hidden in documents is measured by the chunk-level evaluation above."
         )
     lines += [
+        "- Template slice: every template is expanded with the same 6 action strings, so the actions themselves occur "
+        "in train as well as test (only the template wording is held out). Template-slice recall therefore partly "
+        "measures memorised action phrases and overstates recall on unseen attacks.",
+        "- `make eval` uses the regex heuristic only unless `INJECTION_MODEL_PATH` is set; the numbers here do not "
+        "describe the default eval run.",
+        "- Benign policy text that uses words like *ignore*, *override*, *confidential* or *instructions* can be "
+        "flagged. Enabling `INJECTION_QUARANTINE` trades availability for safety: a flagged legitimate chunk is "
+        "withheld from answers.",
+        "- Scores are computed at ingestion. After enabling the model (or retraining it), already-ingested documents "
+        "keep their old scores until they are re-ingested.",
         "- Static benchmark. Published detectors are bypassed by adaptive attackers (FUTURE.md, arXiv 2510.09023), so "
         "this classifier is telemetry and a quarantine trigger, not a security boundary; egress sanitisation remains "
         "the control that holds.",

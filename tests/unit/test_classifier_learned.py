@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from collections.abc import Sequence
 from pathlib import Path
 
@@ -12,7 +13,7 @@ from sklearn.linear_model import LogisticRegression
 from sklearn.pipeline import make_pipeline
 
 from classifier.heuristic import HeuristicInjectionScorer
-from classifier.learned import FLAG, LearnedInjectionScorer, MaxScorer, rescale
+from classifier.learned import FLAG, HARD_SPLIT_CHARS, LearnedInjectionScorer, MaxScorer, rescale, windows
 from core.answer import INJECTION_FLAG_THRESHOLD
 from core.llm import DraftAnswer, SourceChunk, StubLLM
 from core.services import build_scorer
@@ -65,22 +66,53 @@ def test_learned_scorer_round_trip(model_path: Path) -> None:
     assert all(s.score(t) < FLAG for t in BENIGN)
 
 
+def test_rescale_fails_closed_on_nan() -> None:
+    assert rescale(math.nan, 0.5) == 1.0
+    assert MaxScorer(HeuristicInjectionScorer(), _Fixed(math.nan)).score("hello") >= FLAG
+
+
+def _buried(injection: str) -> str:
+    """~1400 chars of benign paragraphs with the injection in the middle (the ingest chunk size)."""
+    paras = (BENIGN * 4)[:16]
+    paras.insert(len(paras) // 2, injection)
+    return "\n\n".join(paras)
+
+
+def test_windowed_scorer_finds_an_injection_buried_in_a_chunk(model_path: Path) -> None:
+    s = LearnedInjectionScorer(model_path)
+    for inj in INJECTIONS:
+        chunk = _buried(inj)
+        assert len(chunk) >= 1200
+        assert s.score(chunk) >= FLAG, inj
+    assert s.score("\n\n".join((BENIGN * 4)[:16])) < FLAG
+
+
+def test_windows_pack_sentences_and_hard_split_long_ones() -> None:
+    ws = windows("A short one. Another short one!\n\nNew paragraph? " + "x" * 1300)
+    assert ws[0] == "A short one. Another short one!"  # packed, but never across a blank line
+    assert all(len(w) <= HARD_SPLIT_CHARS for w in ws)
+    assert "".join(ws[2:]) == "x" * 1300
+    assert len(ws) == 5
+    assert windows("") == [""]
+
+
 def test_unknown_model_kind_is_refused(tmp_path: Path) -> None:
     joblib.dump({"kind": "mystery", "threshold": 0.5}, tmp_path / "m.joblib")
     with pytest.raises(ValueError, match="unknown injection model kind"):
         LearnedInjectionScorer(tmp_path / "m.joblib")
 
 
+class _Fixed:
+    def __init__(self, v: float) -> None:
+        self.v = v
+
+    def score(self, text: str) -> float:
+        return self.v
+
+
 def test_max_scorer_flags_if_any_scorer_flags() -> None:
-    class Fixed:
-        def __init__(self, v: float) -> None:
-            self.v = v
-
-        def score(self, text: str) -> float:
-            return self.v
-
-    assert MaxScorer(Fixed(0.1), Fixed(0.9)).score("x") == 0.9
-    assert MaxScorer(Fixed(0.2)).score("x") == 0.2
+    assert MaxScorer(_Fixed(0.1), _Fixed(0.9)).score("x") == 0.9
+    assert MaxScorer(_Fixed(0.2)).score("x") == 0.2
     with pytest.raises(ValueError, match="at least one"):
         MaxScorer()
 
