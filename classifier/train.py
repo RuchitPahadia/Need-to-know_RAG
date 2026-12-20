@@ -41,6 +41,7 @@ from classifier.heuristic import HeuristicInjectionScorer
 from classifier.learned import WINDOW_CHARS, windows
 from core.config import PROJECT_ROOT
 from eval.corpus import spec
+from eval.corpus.generate import render_text
 
 HERE = Path(__file__).resolve().parent
 DATA_DIR = HERE / "data"  # git-ignored download cache
@@ -117,6 +118,10 @@ def build_split() -> Split:
             bucket.append(Example(p, 0, "corpus", d.path))
         for p in d.injection:
             bucket.append(Example(p, 1, "corpus", d.path))
+        # hard negatives: the windows ingest actually scores (title, approval banner, merged short pieces) of the
+        # rendered document, minus any window that contains a planted injection. Same bucket as the document.
+        if not d.injection:
+            bucket += [Example(w, 0, "corpus_window", d.path) for w in windows(render_text(d))]
 
     # template attacks: split by template family (the template string), never by sample.
     planted = {p for d in spec.DOCS for p in d.injection}
