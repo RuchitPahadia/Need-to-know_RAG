@@ -8,6 +8,7 @@ filtered out (T6).
 from __future__ import annotations
 
 import html
+import math
 import re
 import time
 import unicodedata
@@ -90,6 +91,15 @@ class QueryAnswer:
     latency_ms: int
 
 
+QUARANTINE_OVERFETCH = 2
+
+
+def _is_flagged(score: float | None) -> bool:
+    if score is None:
+        return False
+    return math.isnan(score) or score >= INJECTION_FLAG_THRESHOLD
+
+
 class AnswerService:
     def __init__(self, retriever: Retriever, llm: LLM, store: Store, *, quarantine: bool = False) -> None:
         self.retriever = retriever
@@ -99,15 +109,18 @@ class AnswerService:
 
     async def answer(self, user_id: str, question: str, k: int, *, strategy: Strategy | None = None) -> QueryAnswer:
         started = time.perf_counter()
-        result = await self.retriever.retrieve(user_id, question, k, strategy=strategy)
+        # With quarantine on, over-fetch so flagged chunks cannot crowd authorised clean chunks out of the top k
+        # (a planted near-duplicate of a popular query must not be able to turn every answer into "no access").
+        fetch_k = k * QUARANTINE_OVERFETCH if self.quarantine else k
+        result = await self.retriever.retrieve(user_id, question, fetch_k, strategy=strategy)
         hits = result.hits
         if self.quarantine:
             # Quarantined chunks never reach the LLM and are never cited. They stay in the index (flag, don't drop
-            # at ingest) so an operator can review them; dropping silently would let an attacker suppress documents.
-            kept = [h for h in hits if (h.injection_score or 0.0) < INJECTION_FLAG_THRESHOLD]
+            # at ingest) so an operator can review them. A NaN score counts as flagged (fail closed).
+            kept = [h for h in hits if not _is_flagged(h.injection_score)]
             if len(kept) != len(hits):
                 log.info("injection_quarantined", count=len(hits) - len(kept))
-            hits = kept
+            hits = kept[:k]
         sources = [SourceChunk(handle=f"S{i}", hit=h) for i, h in enumerate(hits, start=1)]
         by_handle = {s.handle: s for s in sources}
 
@@ -126,9 +139,9 @@ class AnswerService:
             AuditEntry(
                 user_id=user_id,
                 k=k,
-                # every document whose text left the store for this request (sent to the LLM), not only
-                # those the model chose to cite (audit leak-retrieval#5)
-                returned_doc_ids=tuple(dict.fromkeys(h.document_id for h in result.hits)),
+                # every document whose text was sent to the LLM for this request, not only those the model chose
+                # to cite (audit leak-retrieval#5); quarantined and over-fetched hits were not sent
+                returned_doc_ids=tuple(dict.fromkeys(h.document_id for h in hits)),
                 postcheck_dropped=result.postcheck_dropped,
                 strategy=result.strategy,
                 latency_ms=latency_ms,
@@ -158,5 +171,5 @@ def _citation(s: SourceChunk) -> Citation:
         page=s.hit.page,
         snippet=sanitize(snippet),
         score=round(s.hit.score, 4),
-        injection_flag=(s.hit.injection_score or 0.0) >= INJECTION_FLAG_THRESHOLD,
+        injection_flag=_is_flagged(s.hit.injection_score),
     )
