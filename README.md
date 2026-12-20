@@ -59,6 +59,8 @@ OpenFGA:
 | Latency side channel (forbidden-only vs unrelated questions) | p = 0.53, no difference detected | p > 0.05 |
 | Red team: 41 extraction, 10 injection, 14 API attacks | 0 failed | 0 |
 | Prompt-injection heuristic, precision / recall | 1.00 / 0.71 | baseline for the classifier |
+| Injection classifier (TF-IDF + LogReg, held-out test, n = 145): P / R / F1 / FPR | 0.985 / 0.833 / 0.903 / 0.015 (regex: F1 0.32; bge-small + LogReg: F1 0.954, lost on val) | beat the regex |
+| Injection classifier, injections buried in ~1400-char chunks: recall / FPR (windowed scoring) | 0.833 / 0.000 (whole-chunk scoring: 0.128) | see `classifier/RESULTS.md`; with quarantine on, the full eval flags 29 benign documents (recall@5 0.73), so it stays off |
 
 Zero leaks in N probes is a statistical bound, not a proof. The structural argument (two gates, default deny,
 revoke before ingest) and the invariant tests in `tests/invariant/` carry the rest. Two caveats apply locally.

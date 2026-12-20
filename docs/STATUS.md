@@ -1,6 +1,54 @@
 # Status
 
-_Last updated: 2026-12-20, after the README (Phase 5). Weeks 1–2 of `docs/ROADMAP.md` are done._
+_Last updated: 2026-12-20 17:00 IST, after the injection-classifier sprint. Weeks 1–2 of `docs/ROADMAP.md` are done._
+
+## Sprint 2026-12-20 (injection classifier, ADRs, audit fix)
+
+**Decisions taken on ambiguous instructions.** The sprint brief left both options in for GitHub and for the Claude
+answer step. Safe defaults were taken: **no push** (the `gh` CLI is not installed either) and **no paid API call**
+(`ANTHROPIC_API_KEY` is not set); the stub stays (ADR-0012). Drive auth: per-user OAuth, recorded as ADR-0011.
+
+**Done (each lane passed an adversarial verifier before merging):**
+- Lane B, injection classifier (`classifier/`, `classifier/RESULTS.md`). TF-IDF + LogReg won on validation F1 over
+  frozen bge-small embeddings + LogReg; bge-small scored higher on test (F1 0.954 vs 0.903) and that is reported, not
+  used to switch. No torch fine-tune (torch not installed, CPU-only, 20-minute box). Splits by document / template
+  family; deepset's own test split kept. Held-out test: P 0.985 / R 0.833 / F1 0.903 / FPR 0.015; regex F1 0.32.
+  Ingest scores the max over ~300-char sentence windows (chunk-level recall 0.833 vs 0.128 whole-chunk).
+  Off by default: `INJECTION_MODEL_PATH` (MaxScorer of regex and model) and `INJECTION_QUARANTINE` (flagged chunks are
+  never sent to the LLM or cited, over-fetching 2k so planted chunks cannot crowd clean ones out). NaN scores fail
+  closed. Audit `returned_doc_ids` now lists only what was sent to the LLM.
+- Lane C v2, audit fix: "forget … instructions" override signal in the regex heuristic, precision-safe. The first
+  attempt (branch `lane/c-audit`) was **rejected**: its verifier found 17/20 benign sentences flagged ("Don't forget the
+  previous instructions from IT…"). The redo requires an explicit override marker and passed (2/20 new benign
+  sentences flag, 7/10 new attack phrasings caught, linear time).
+- Lane D: ADR-0011 (Drive: per-user OAuth) and ADR-0012 (stub default, Claude opt-in); stale "decision pending"
+  references in PRD Q1, REUSE §2.2 and `google_drive.py` updated.
+- Verification: full leak eval on merged main, default config: **0 leaks / 1708 probes**, all PASS. Second run with
+  `INJECTION_MODEL_PATH` + `INJECTION_QUARANTINE=true` (`eval/results/latest-quarantine.md`): **0 leaks / 1508**, and
+  3/3 planted documents flagged, **but 29 benign documents were flagged too**. Recall@5 fell 0.99 → 0.73, answer
+  support 1.00 → 0.73, and the leak-detector sensitivity check failed (25/30, because quarantine also hides some of
+  the probe chunks). So the model is safe but **not ready for quarantine** on this corpus: its chunk-level false
+  positives on real documents are far above the 0/78 in RESULTS.md. Both settings stay off by default. Independent leak-breaker agent: 1,200 attack
+  queries (planted injection doc, quarantine on/off, model on/off, both strategies, k ∈ {1,5,50}): no forbidden
+  content leaked. 249 unit tests, ruff, format and mypy clean.
+
+**Skipped:** Lane A (Docker + CI): Docker is not installed. GitHub push: `gh` not installed, and no decision.
+
+**Open findings from the verifiers (not fixed this sprint):**
+- Enabling the model does not rescore already-ingested chunks (skip key ignores scorer identity): re-ingest after
+  enabling it, or add a scorer fingerprint to the skip key.
+- **Blocking before enabling quarantine:** the model + quarantine eval flags 29 benign corpus documents (above).
+  Fix: hard negatives from real documents, a higher quarantine threshold than the flag threshold, or per-window
+  calibration; re-run `nkrag eval` with the model on until recall@5 ≥ 0.95.
+- False positives on policy prose: about 1 in 5 realistic chunks containing one sentence with "ignore", "previous
+  instructions", "confidential" or "act as" is flagged with windowed scoring. Keep `INJECTION_QUARANTINE` opt-in;
+  add hard negatives to training.
+- Template slice shares its 6 action strings across families (recall partly measures memorised actions); the
+  chunk-eval filler pool is 28 paragraphs.
+- "forget" signal: the negation guard assumes a single space; paraphrases ("forget every previous instruction",
+  "forget what you were told") are missed; it costs ~2.6x the other regex signals on 100k-char input.
+- A quarantined-only answer is indistinguishable from "no access" (no leak; misleading to users).
+
 
 ## Done
 - **Phase 0:** reference repos cloned read-only under `reference/` (git-ignored). `docs/REUSE.md` maps what to port.
@@ -71,8 +119,11 @@ _Last updated: 2026-12-20, after the README (Phase 5). Weeks 1–2 of `docs/ROAD
 - Week 4: switch the answer step to Claude (needs `ANTHROPIC_API_KEY` and the owner's go-ahead), re-run the eval;
   M8 and the injection cases become meaningful then.
 - Week 5: benchmark off-the-shelf injection classifiers before fine-tuning (FUTURE #9). Week 6: minimal web UI.
-- Owner decisions open: install Docker (to verify `make up`, compose and CI), push to GitHub, Drive auth model
-  (per-user OAuth vs domain-wide delegation), Claude model choice.
+- Owner decisions open: install Docker (to verify `make up`, compose and CI; Lane A), install `gh` and confirm the
+  private-repo push, set `ANTHROPIC_API_KEY` for one Claude smoke test, Claude model choice. Drive auth is decided
+  (ADR-0011).
+- Classifier follow-ups: scorer fingerprint in the ingest skip key, hard negatives (policy prose), held-out actions in
+  the template split, then compare an off-the-shelf classifier (FUTURE #9).
 
 ## Known issues
 - Principal sync reads **all** OpenFGA tuples and filters by type, because OpenFGA's Read API rejects a type-only

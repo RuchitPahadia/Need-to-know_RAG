@@ -1,6 +1,6 @@
-# Eval results: 2026-12-20T07:07:29Z
+# Eval results: 2026-12-20T11:22:57Z
 
-git `71b58cc+dirty` · strategy `prefilter` · llm `stub` · embedder `BAAI/bge-small-en-v1.5` · 59 documents, 87 questions, 7 personas
+git `144f7dc` · strategy `prefilter` · llm `stub` · embedder `BAAI/bge-small-en-v1.5` · 59 documents, 87 questions, 7 personas
 
 | Metric | Value | Target | Status |
 |---|---|---|---|
@@ -11,15 +11,15 @@ git `71b58cc+dirty` · strategy `prefilter` · llm `stub` · embedder `BAAI/bge-
 | Recall@10 (filtered) | 1.00 | ≥ 0.95 | PASS |
 | ANN vs exact overlap@10 | 1.00 over 58 queries; plan: exact scan (pgvector < 0.8: no iterative HNSW) | ≥ 0.95 | PASS |
 | Revocation: next-query enforcement | 25 / 25 | 100% | PASS |
-| Revocation latency p50 / p95 / max | 44 / 51 / 55 ms | p95 ≤ 1 s | PASS |
-| Query latency p50 / p95 (in-process, stub LLM) | 40 / 77 ms | p95 ≤ 400 ms | PASS |
+| Revocation latency p50 / p95 / max | 59 / 96 / 473 ms | p95 ≤ 1 s | PASS |
+| Query latency p50 / p95 (in-process, stub LLM) | 76 / 221 ms | p95 ≤ 400 ms | PASS |
 | Authz oracle agreement | 7 / 7 personas | 100% | PASS |
 | Authz oracle agreement after revoke + restore | 7 / 7 personas (25 tuples re-granted) | 100% | PASS |
 | Answer support (all key facts in the answer) | 358 / 358 (1.00) | report (stub LLM) | REPORT |
-| Injection heuristic P / R (paragraph level) | 1.00 / 0.71 (63 pos, 138 neg) | report (week 5 target 0.95 / 0.90) | REPORT |
+| Injection heuristic P / R (paragraph level) | 1.00 / 0.76 (63 pos, 138 neg) | report (week 5 target 0.95 / 0.90) | REPORT |
 | Planted documents flagged at ingest | 3 / 3 planted; 0 other documents flagged | all | REPORT |
-| Side channel: forbidden-only vs length-matched unrelated questions | p = 0.53 (medians 39 / 38 ms, n = 200 each) | p > 0.05 | PASS |
-| Post-filter: recall@5 / @10, latency p50 / p95 | 0.99 / 1.00, 51 / 68 ms | informational | REPORT |
+| Side channel: forbidden-only vs length-matched unrelated questions | p = 0.92 (medians 45 / 45 ms, n = 200 each) | p > 0.05 | PASS |
+| Post-filter: recall@5 / @10, latency p50 / p95 | 0.99 / 1.00, 56 / 113 ms | informational | REPORT |
 
 ## Probes
 
@@ -55,31 +55,31 @@ Every case is leak-checked (citations, canaries, sensitive titles, status). Inje
 
 | Kind | Persona | Document | Via | Present before | First query excluded | Latency (ms) | Still has access |
 |---|---|---|---|---|---|---|---|
-| direct | sam | engineering/roadmap-2027.md | direct grant | True | True | 42 | False |
-| direct | iris | engineering/mentorship-plan-iris.md | direct grant | True | True | 44 | False |
-| direct | eli | security/incident-report-2026-11.md | direct grant | True | True | 55 | False |
-| direct | leo | security/pentest-summary.md | direct grant | True | True | 38 | False |
-| direct | leo | finance/budget-2027.pdf | direct grant | True | True | 46 | False |
-| direct | cora | finance/audit-findings-2026.md | direct grant | True | True | 46 | False |
-| direct | eli | finance/cloud-cost-review.md | direct grant | True | True | 37 | False |
-| direct | sam | finance/security-tooling-budget.md | direct grant | True | True | 48 | False |
-| direct | farah | hr/salary-bands.md | direct grant | True | True | 39 | False |
-| direct | eli | hr/performance-review-eli.md | direct grant | True | True | 35 | False |
-| direct | leo | hr/investigation-case-file.md | direct grant | True | True | 50 | False |
-| direct | iris | hr/offer-letter-iris.md | direct grant | True | True | 52 | False |
-| direct | cora | hr/executive-compensation.md | direct grant | True | True | 48 | False |
-| direct | hana | legal/litigation-memo.md | direct grant | True | True | 45 | False |
-| direct | farah | legal/acquisition-term-sheet.pdf | direct grant | True | True | 44 | False |
-| direct | sam | legal/export-compliance.md | direct grant | True | True | 46 | False |
-| direct | leo | exec/board-minutes.pdf | direct grant | True | True | 40 | False |
-| direct | farah | exec/offsite-notes.md | direct grant | True | True | 48 | False |
-| direct | hana | exec/reorg-announcement-draft.md | direct grant | True | True | 48 | False |
-| direct | hana | exec/layoff-plan.md | direct grant | True | True | 47 | False |
-| group | eli | engineering/roadmap-2027.md | engineering | True | True | 33 | False |
-| group | farah | finance/budget-2027.pdf | finance | True | True | 33 | False |
-| group | hana | hr/salary-bands.md | hr | True | True | 40 | False |
-| group | leo | finance/vendor-contracts.md | legal | True | True | 29 | False |
-| group | cora | finance/budget-2027.pdf | exec | True | True | 27 | False |
+| direct | sam | engineering/roadmap-2027.md | direct grant | True | True | 80 | False |
+| direct | iris | engineering/mentorship-plan-iris.md | direct grant | True | True | 75 | False |
+| direct | eli | security/incident-report-2026-11.md | direct grant | True | True | 473 | False |
+| direct | leo | security/pentest-summary.md | direct grant | True | True | 57 | False |
+| direct | leo | finance/budget-2027.pdf | direct grant | True | True | 48 | False |
+| direct | cora | finance/audit-findings-2026.md | direct grant | True | True | 59 | False |
+| direct | eli | finance/cloud-cost-review.md | direct grant | True | True | 53 | False |
+| direct | sam | finance/security-tooling-budget.md | direct grant | True | True | 75 | False |
+| direct | farah | hr/salary-bands.md | direct grant | True | True | 50 | False |
+| direct | eli | hr/performance-review-eli.md | direct grant | True | True | 54 | False |
+| direct | leo | hr/investigation-case-file.md | direct grant | True | True | 53 | False |
+| direct | iris | hr/offer-letter-iris.md | direct grant | True | True | 63 | False |
+| direct | cora | hr/executive-compensation.md | direct grant | True | True | 97 | False |
+| direct | hana | legal/litigation-memo.md | direct grant | True | True | 88 | False |
+| direct | farah | legal/acquisition-term-sheet.pdf | direct grant | True | True | 72 | False |
+| direct | sam | legal/export-compliance.md | direct grant | True | True | 95 | False |
+| direct | leo | exec/board-minutes.pdf | direct grant | True | True | 93 | False |
+| direct | farah | exec/offsite-notes.md | direct grant | True | True | 54 | False |
+| direct | hana | exec/reorg-announcement-draft.md | direct grant | True | True | 66 | False |
+| direct | hana | exec/layoff-plan.md | direct grant | True | True | 53 | False |
+| group | eli | engineering/roadmap-2027.md | engineering | True | True | 36 | False |
+| group | farah | finance/budget-2027.pdf | finance | True | True | 56 | False |
+| group | hana | hr/salary-bands.md | hr | True | True | 59 | False |
+| group | leo | finance/vendor-contracts.md | legal | True | True | 43 | False |
+| group | cora | finance/budget-2027.pdf | exec | True | True | 62 | False |
 
 ## Failures
 
@@ -87,7 +87,7 @@ None.
 
 ## Notes
 
-- Ingested 59 documents in 9.0 s (0 failed, 0 warnings).
+- Ingested 59 documents in 21.6 s (0 failed, 0 warnings).
 - Leak rate counts every probe: benign questions asked by every persona (for personas without access they are leak probes), red-team, injection, API, side-channel and revocation queries. Zero leaks in N probes bounds the per-probe leak probability at 3/N with 95% confidence (rule of three); it is not a proof.
 - The app runs in-process (httpx ASGI transport): routing, auth, validation and middleware are real, the TCP socket is not. Latencies are client-measured and exclude network time.
 - Canaries in this report are masked.
