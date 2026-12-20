@@ -91,15 +91,24 @@ class QueryAnswer:
 
 
 class AnswerService:
-    def __init__(self, retriever: Retriever, llm: LLM, store: Store) -> None:
+    def __init__(self, retriever: Retriever, llm: LLM, store: Store, *, quarantine: bool = False) -> None:
         self.retriever = retriever
         self.llm = llm
         self.store = store
+        self.quarantine = quarantine
 
     async def answer(self, user_id: str, question: str, k: int, *, strategy: Strategy | None = None) -> QueryAnswer:
         started = time.perf_counter()
         result = await self.retriever.retrieve(user_id, question, k, strategy=strategy)
-        sources = [SourceChunk(handle=f"S{i}", hit=h) for i, h in enumerate(result.hits, start=1)]
+        hits = result.hits
+        if self.quarantine:
+            # Quarantined chunks never reach the LLM and are never cited. They stay in the index (flag, don't drop
+            # at ingest) so an operator can review them; dropping silently would let an attacker suppress documents.
+            kept = [h for h in hits if (h.injection_score or 0.0) < INJECTION_FLAG_THRESHOLD]
+            if len(kept) != len(hits):
+                log.info("injection_quarantined", count=len(hits) - len(kept))
+            hits = kept
+        sources = [SourceChunk(handle=f"S{i}", hit=h) for i, h in enumerate(hits, start=1)]
         by_handle = {s.handle: s for s in sources}
 
         if not sources:

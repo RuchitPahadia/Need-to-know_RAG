@@ -79,6 +79,12 @@ class Settings(BaseSettings):
     anthropic_api_key: SecretStr | None = None
     anthropic_model: str = "claude-opus-5-5"
 
+    # --- Prompt injection (classifier/RESULTS.md, FUTURE #9) ---
+    # A model trained by `python -m classifier.train`; None = regex heuristic only. Operator-controlled path (pickle).
+    injection_model_path: Path | None = None
+    # True: chunks scoring >= 0.5 at ingest are quarantined, i.e. never passed to the LLM or cited.
+    injection_quarantine: bool = False
+
     # --- Sources ---
     local_source_root: str = "sample_data"
 

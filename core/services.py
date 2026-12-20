@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from uuid import UUID
 
 from classifier.heuristic import HeuristicInjectionScorer
+from classifier.learned import LearnedInjectionScorer, MaxScorer
 from core.answer import AnswerService
 from core.authz import AuthzClient, OpenFGAAuthz
 from core.config import Settings
@@ -41,6 +42,14 @@ class Services:
         return doc
 
 
+def build_scorer(settings: Settings) -> HeuristicInjectionScorer | MaxScorer:
+    """Regex heuristic, max-combined with the learned model when INJECTION_MODEL_PATH is set (fails at startup if
+    the file is missing or invalid: a configured-but-absent detector must not silently degrade)."""
+    if settings.injection_model_path is None:
+        return HeuristicInjectionScorer()
+    return MaxScorer(HeuristicInjectionScorer(), LearnedInjectionScorer(settings.injection_model_path))
+
+
 def assemble(settings: Settings, store: Store, authz: AuthzClient, embedder: Embedder, llm: LLM) -> Services:
     retriever = Retriever(
         store,
@@ -57,12 +66,12 @@ def assemble(settings: Settings, store: Store, authz: AuthzClient, embedder: Emb
         embedder=embedder,
         llm=llm,
         retriever=retriever,
-        answers=AnswerService(retriever, llm, store),
+        answers=AnswerService(retriever, llm, store, quarantine=settings.injection_quarantine),
         ingest=IngestService(
             store,
             authz,
             embedder,
-            HeuristicInjectionScorer(),
+            build_scorer(settings),
             chunk_target_tokens=settings.chunk_target_tokens,
             chunk_overlap_tokens=settings.chunk_overlap_tokens,
             job_lease_s=settings.job_lease_s,
