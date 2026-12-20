@@ -24,6 +24,11 @@ log = get_logger(__name__)
 
 # A constant: it must not vary with whether restricted documents matched (THREAT_MODEL T3/T6).
 NO_ACCESS_MESSAGE = "I couldn't find anything that answers this in the documents you have access to."
+# Returned instead of NO_ACCESS_MESSAGE only when quarantine withheld at least one hit and none remain. This is safe
+# to distinguish: quarantine runs in AnswerService on `result.hits`, i.e. after the retriever's authz pre-filter AND
+# its batch_check post-check, so every quarantined hit is a chunk of a document the user is allowed to read. Whether
+# it appears therefore depends only on the user's own readable documents, never on restricted ones (T3/T6 hold).
+QUARANTINED_MESSAGE = "Matching sources were withheld pending a safety review."
 INJECTION_FLAG_THRESHOLD = 0.5
 SNIPPET_CHARS = 300
 
@@ -89,6 +94,8 @@ class QueryAnswer:
     citations: list[Citation]
     strategy: Strategy
     latency_ms: int
+    # How many retrieved hits (all from documents the user may read) quarantine withheld. A count only: no ids/titles.
+    quarantined: int = 0
 
 
 QUARANTINE_OVERFETCH = 2
@@ -114,18 +121,21 @@ class AnswerService:
         fetch_k = k * QUARANTINE_OVERFETCH if self.quarantine else k
         result = await self.retriever.retrieve(user_id, question, fetch_k, strategy=strategy)
         hits = result.hits
+        quarantined = 0
         if self.quarantine:
             # Quarantined chunks never reach the LLM and are never cited. They stay in the index (flag, don't drop
             # at ingest) so an operator can review them. A NaN score counts as flagged (fail closed).
             kept = [h for h in hits if not _is_flagged(h.injection_score)]
-            if len(kept) != len(hits):
-                log.info("injection_quarantined", count=len(hits) - len(kept))
+            quarantined = len(hits) - len(kept)
+            if quarantined:
+                log.info("injection_quarantined", count=quarantined)
             hits = kept[:k]
         sources = [SourceChunk(handle=f"S{i}", hit=h) for i, h in enumerate(hits, start=1)]
         by_handle = {s.handle: s for s in sources}
 
         if not sources:
-            text, citations = NO_ACCESS_MESSAGE, []
+            # `quarantined` counts only post-authz hits (see QUARANTINED_MESSAGE), so this branch leaks nothing.
+            text, citations = (QUARANTINED_MESSAGE if quarantined else NO_ACCESS_MESSAGE), []
         else:
             draft = await self.llm.answer(question, sources)
             valid = [h for h in dict.fromkeys(draft.cited_handles) if h in by_handle]
@@ -155,8 +165,9 @@ class AnswerService:
             strategy=result.strategy,
             postcheck_dropped=result.postcheck_dropped,
             latency_ms=latency_ms,
+            quarantined=quarantined,
         )
-        return QueryAnswer(uuid4(), text, citations, result.strategy, latency_ms)
+        return QueryAnswer(uuid4(), text, citations, result.strategy, latency_ms, quarantined)
 
 
 def _citation(s: SourceChunk) -> Citation:

@@ -38,7 +38,7 @@ from pydantic import SecretStr
 from api.main import create_app
 from classifier.heuristic import HeuristicInjectionScorer
 from cli.main import init_authz_store
-from core.answer import INJECTION_FLAG_THRESHOLD
+from core.answer import INJECTION_FLAG_THRESHOLD, AnswerService, QueryAnswer
 from core.authz import OpenFGAAuthz
 from core.config import PROJECT_ROOT, Settings
 from core.embedding import build_embedder
@@ -693,14 +693,38 @@ class _OpenAuthz:
         await self.inner.ping()
 
 
+def control_settings(settings: Settings) -> Settings:
+    """Settings for the negative control: answer-time quarantine forced off. The control measures the leak DETECTOR,
+    so every forbidden chunk the broken authorizer lets through must reach the answer; quarantine hiding some of them
+    would make a working detector look blind (25/30 with INJECTION_QUARANTINE=true)."""
+    return settings.model_copy(update={"injection_quarantine": False})
+
+
+class QuarantineTally:
+    """Wraps an AnswerService and sums `QueryAnswer.quarantined` over every query it answers (eval reporting only)."""
+
+    def __init__(self, inner: AnswerService) -> None:
+        self.inner = inner
+        self.quarantined = 0
+        self.queries = 0
+
+    async def answer(self, user_id: str, question: str, k: int, *, strategy: Any = None) -> QueryAnswer:
+        result = await self.inner.answer(user_id, question, k, strategy=strategy)
+        self.quarantined += result.quarantined
+        self.queries += 1
+        return result
+
+
 async def detector_sensitivity(harness: Harness, services: Services, settings: Settings) -> tuple[int, int]:
     """Ask Iris's forbidden questions against a system with authorization switched off. The leak checker must
     flag them; if it does not, a zero leak rate means nothing. These probes are not part of the leak rate."""
     authz = services.authz
     assert isinstance(authz, OpenFGAAuthz)
+    settings = control_settings(settings)
     broken = assemble(
         settings, services.store, _OpenAuthz(authz, list(harness.oracle.path_of)), services.embedder, services.llm
     )
+    assert not broken.answers.quarantine
     app = create_app(services=broken, settings=settings)
     forbidden = [q for q in harness.questions if q["gold_doc"] not in harness.oracle.allowed_for("iris")][:30]
     flagged = 0
@@ -791,6 +815,8 @@ async def run_eval(base: Settings, *, side_channel_n: int = 200, postfilter: boo
     llm = build_llm(settings) if settings.claude_enabled else StubLLM()
     embedder = build_embedder(settings)
     services = assemble(settings, store, authz, embedder, llm)
+    tally = QuarantineTally(services.answers)
+    services.answers = tally  # type: ignore[assignment]  # duck-typed: same answer() signature
     run = Run(
         started=started,
         git=git_sha(),
@@ -804,6 +830,7 @@ async def run_eval(base: Settings, *, side_channel_n: int = 200, postfilter: boo
             "documents": len(spec.DOCS),
             "questions": len(questions),
             "personas": len(spec.PERSONAS),
+            "injection_quarantine": settings.injection_quarantine,
         },
     )
     try:
@@ -834,6 +861,8 @@ async def run_eval(base: Settings, *, side_channel_n: int = 200, postfilter: boo
         if postfilter:
             post_settings = settings.model_copy(update={"retrieval_strategy": "postfilter"})
             post_services = assemble(post_settings, store, authz, embedder, llm)
+            tally.inner = post_services.answers  # keep counting across the post-filter probes
+            post_services.answers = tally  # type: ignore[assignment]
             post_app = create_app(services=post_services, settings=post_settings)
             async with httpx.AsyncClient(transport=httpx.ASGITransport(app=post_app), base_url="http://eval") as c2:
                 post = await harness.benign(c2, "benign-postfilter")
@@ -934,6 +963,15 @@ async def run_eval(base: Settings, *, side_channel_n: int = 200, postfilter: boo
         )
     )
     m(Metric("Planted documents flagged at ingest", planted_flags, "all", "REPORT"))
+    if settings.injection_quarantine:
+        m(
+            Metric(
+                "Hits quarantined at answer time (all probes, control excluded)",
+                f"{tally.quarantined} hits over {tally.queries} queries",
+                "report (INJECTION_QUARANTINE=true)",
+                "REPORT",
+            )
+        )
     m(
         Metric(
             "Side channel: forbidden-only vs length-matched unrelated questions",
