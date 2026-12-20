@@ -6,7 +6,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from uuid import UUID, uuid4
 
-from core.answer import NO_ACCESS_MESSAGE, QUARANTINE_OVERFETCH, AnswerService
+from core.answer import NO_ACCESS_MESSAGE, QUARANTINE_OVERFETCH, QUARANTINED_MESSAGE, AnswerService
 from core.llm import DraftAnswer, SourceChunk, StubLLM
 from core.retrieval import RetrievalResult
 from core.store import MemoryStore
@@ -96,3 +96,33 @@ async def test_audit_records_only_documents_sent_to_the_llm() -> None:
     await svc.answer("iris", "q", 2)
     sent: tuple[UUID, ...] = store.audit[-1].returned_doc_ids
     assert sent == (clean.document_id,)
+
+
+async def test_all_hits_quarantined_returns_distinct_message_and_count() -> None:
+    svc, _, llm, _ = _service([_hit(0.9, "flagged-a"), _hit(float("nan"), "flagged-b")], quarantine=True)
+    result = await svc.answer("iris", "q", 2)
+    assert result.answer == QUARANTINED_MESSAGE != NO_ACCESS_MESSAGE
+    assert result.quarantined == 2
+    assert result.citations == []
+    assert llm.seen == []
+
+
+async def test_nothing_retrieved_still_returns_no_access_message() -> None:
+    svc, _, _, _ = _service([], quarantine=True)
+    result = await svc.answer("iris", "q", 3)
+    assert result.answer == NO_ACCESS_MESSAGE
+    assert result.quarantined == 0
+
+
+async def test_partial_quarantine_answers_normally_and_counts() -> None:
+    svc, _, _, _ = _service([_hit(0.9, "flagged"), _hit(0.0, "clean")], quarantine=True)
+    result = await svc.answer("iris", "q", 2)
+    assert result.answer not in (NO_ACCESS_MESSAGE, QUARANTINED_MESSAGE)
+    assert result.quarantined == 1
+
+
+async def test_quarantine_off_reports_zero_quarantined() -> None:
+    svc, _, _, _ = _service([_hit(0.9, "flagged")], quarantine=False)
+    result = await svc.answer("iris", "q", 1)
+    assert result.quarantined == 0
+    assert result.answer != QUARANTINED_MESSAGE
