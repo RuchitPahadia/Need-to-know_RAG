@@ -10,6 +10,7 @@ it at a downloaded or user-supplied file.
 
 from __future__ import annotations
 
+import hashlib
 import math
 import re
 from collections.abc import Sequence
@@ -84,6 +85,8 @@ class LearnedInjectionScorer:
         import joblib
 
         bundle: dict[str, Any] = joblib.load(path)
+        # Stable id of this exact model file; ingestion re-scores documents when it changes (core.ingest).
+        self.fingerprint = "learned:" + hashlib.sha256(Path(path).read_bytes()).hexdigest()[:12]
         self.kind: str = bundle["kind"]
         self.threshold: float = float(bundle["threshold"])
         self._model: Any = bundle.get("model")
