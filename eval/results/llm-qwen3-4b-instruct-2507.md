@@ -94,7 +94,8 @@ with `LLM_PROVIDER=openai_compat`, Windows no-Docker stack, injection scorer `he
 repeated. A `--quick` run (63 calls, 2.7 minutes, not committed) ran just before it in the same cache directory; that is where the 31
 cache hits come from. Cached replies keep their original latencies, and the M17/M18 subset bypasses the cache.
 
-**Go/no-go (before the runs).** 261 calls x 3.7 s (upper P1-N p50) = 16 min, plus at most about 7 min of HHEM and 2 min of ingest,
+**Go/no-go.** This arithmetic was written up after the runs, from figures available beforehand (P1-N, P3-NH); it was not recorded
+before starting, which departs from plan step 0. The 2.7-minute quick run came first. 261 calls x 3.7 s (upper P1-N p50) = 16 min, plus at most about 7 min of HHEM and 2 min of ingest,
 main pass and reload, about 25 min against the 90-minute budget, so the default pass was run. Actual: 8.1 minutes wall time.
 
 **Machine and server.** Ollama 0.40.25 on `127.0.0.1:11434`, started for this run with `OLLAMA_NO_CLOUD=1` (log: `Ollama cloud disabled:
