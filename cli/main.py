@@ -14,7 +14,9 @@ from uuid import UUID
 
 import httpx
 import typer
+from pydantic import ValidationError
 
+from api.schemas import MAX_K, MAX_QUESTION_CHARS
 from core.config import PROJECT_ROOT, Settings, get_settings
 from core.logging import configure_logging
 
@@ -150,6 +152,91 @@ def token(user: str = typer.Option(..., "--user"), ttl: int = 3600) -> None:
         "-H 'Content-Type: application/json' -d '{\"question\": \"How many vacation days do I get?\"}'",
         err=True,
     )
+
+
+def _settings_or_fail() -> Settings:
+    """Fresh settings, or a clean exit 1 naming the invalid fields (the validators' messages carry no values)."""
+    from cli.llm_tools import settings_error_lines
+
+    try:
+        return _fresh_settings()
+    except ValidationError as exc:
+        raise _fail("\n".join(settings_error_lines(exc))) from None
+
+
+async def _ask(settings: Settings, user: str, question: str, k: int) -> tuple[Any, str, str | None]:
+    from core.services import open_services
+
+    async with open_services(settings, need_llm=True) as services:
+        try:
+            answer = await services.answers.answer(user, question, k)
+        finally:
+            # open_services never closes the LLM's HTTP client; do it here so the loop shuts down cleanly.
+            aclose = getattr(services.llm, "aclose", None)
+            if aclose is not None:
+                await aclose()
+        model = getattr(services.llm, "model", None)
+        return answer, str(getattr(services.llm, "name", "unknown")), model if isinstance(model, str) else None
+
+
+@app.command()
+def ask(
+    question: str = typer.Argument(..., help="The question to ask (at most 2000 characters)"),
+    user: str = typer.Option(..., "--user", help="A user from the source's acl.yaml, e.g. iris, eli, farah, hana, sam"),
+    k: int = typer.Option(4, "--k", min=1, max=MAX_K, help="Chunks to retrieve"),
+) -> None:
+    """Ask a question as one of the sample users, through the full pipeline (retrieval, authz, LLM). No HTTP, no token.
+
+    Uses the LLM configured by LLM_PROVIDER/LLM_*: the extractive stub by default, the local model with
+    LLM_PROVIDER=openai_compat. Needs the stack from `docs/WINDOWS.md` (Postgres + OpenFGA) and a prior `nkrag seed`."""
+    from cli import llm_tools
+    from core.llm import LLMUnavailable
+    from core.llm_local import security_warnings
+
+    settings = _settings_or_fail()
+    question = question.strip()
+    if not question or len(question) > MAX_QUESTION_CHARS:
+        raise typer.BadParameter(f"the question must be 1-{MAX_QUESTION_CHARS} characters", param_hint="QUESTION")
+    root = Path(settings.local_source_root)
+    users = llm_tools.sample_users((root if root.is_absolute() else PROJECT_ROOT / root) / "acl.yaml")
+    if users is not None and user not in users:
+        raise typer.BadParameter(f"unknown user; valid users: {', '.join(users)}", param_hint="--user")
+    if not settings.openfga_store_id or not settings.openfga_authorization_model_id:
+        raise _fail("OPENFGA_STORE_ID and OPENFGA_AUTHORIZATION_MODEL_ID must be set (run `nkrag seed` first)")
+    for warning in security_warnings(settings):
+        typer.echo(f"WARNING: {warning}", err=True)
+    if settings.llm_provider == "stub":
+        typer.echo("note: LLM_PROVIDER=stub, so the answer is extractive; set LLM_PROVIDER=openai_compat", err=True)
+    try:
+        result, provider, model = run(_ask(settings, user, question, k))
+    except LLMUnavailable:
+        raise _fail("LLM unavailable: is the model server running? Try `nkrag llm-check`.") from None
+    citations = [
+        llm_tools.AskedCitation(c.handle, c.title, c.chunk_ordinal, c.injection_flag) for c in result.citations
+    ]
+    for line in llm_tools.format_answer(
+        result.answer,
+        citations,
+        latency_ms=result.latency_ms,
+        provider=provider,
+        model=model,
+        quarantined=result.quarantined,
+    ):
+        typer.echo(line)
+
+
+@app.command("llm-check")
+def llm_check() -> None:
+    """Check the configured LLM server: reachable, model pulled, and warn about risky settings. Exit 1 if not ready."""
+    from cli import llm_tools
+
+    result = run(llm_tools.llm_check(_settings_or_fail()))
+    for line in result.lines:
+        typer.echo(line)
+    for warning in result.warnings:
+        typer.echo(f"WARNING: {warning}", err=True)
+    if not result.ok:
+        raise typer.Exit(1)
 
 
 async def _resolve_doc(services: Any, doc: str) -> UUID:
