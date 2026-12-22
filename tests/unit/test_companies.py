@@ -138,6 +138,17 @@ async def test_everyone_nobody_and_problems_that_block(tmp_path: Path) -> None:
     assert missing.report.problems == ["acl.yaml is missing.", "The docs folder is missing."]
 
 
+async def test_nesting_past_the_depth_limit_gives_nobody_access_instead_of_failing(tmp_path: Path) -> None:
+    chain = "".join(f'  g{i}: ["group:g{i + 1}"]\n' for i in range(30))
+    acl = (
+        f'users: [ada]\nadmins: [ada]\ngroups:\n{chain}  g30: ["user:ada"]\n'
+        'documents:\n  deep.md: { viewers: ["group:g0"] }\n'
+    )
+    result = await check(company(write(tmp_path, acl, {"deep.md": "# Deep"})))
+    assert result.report.everyone == []
+    assert result.report.nobody == [d.id for d in result.report.documents]
+
+
 async def test_an_oversized_file_is_a_warning_and_stays_unread(tmp_path: Path) -> None:
     root = write(tmp_path, docs={**DOCS, "big.md": "x" * 2000})
     result = await check(company(root), max_document_bytes=1024)

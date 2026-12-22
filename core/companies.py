@@ -43,7 +43,7 @@ MAX_QUESTIONS = 8
 MAX_QUESTION_CHARS = 2_000  # the same limit as api.schemas, which core does not import (a test keeps them equal)
 
 _SLUG_RE = re.compile(r"[a-z0-9]+(-[a-z0-9]+)*")
-_ANYONE = "user:~anyone"  # not a valid user id, so only a `user:*` grant can reach it
+_ANYONE = "~anyone"  # not a valid user id, so only a `user:*` grant can reach it
 _UNREAD = tuple(f"{cls.__name__}: " for cls in (UnsupportedDocument, DocumentTooLarge))
 
 
@@ -423,7 +423,9 @@ async def _access(
     authz = InMemoryAuthz()
     await authz.write(writes=sorted(tuples))
     view = await build_access_view(authz, records, users)
-    everyone = {r.id for r in records if await authz.check(_ANYONE, "viewer", document_object(r.id))}
+    # batch_check, not check: past the model's depth limit it answers no, where check raises.
+    public = await authz.batch_check(_ANYONE, "viewer", [document_object(r.id) for r in records])
+    everyone = {r.id for r in records if public[document_object(r.id)]}
     return view, everyone
 
 

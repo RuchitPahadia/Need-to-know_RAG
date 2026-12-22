@@ -80,7 +80,10 @@ def store_name(namespace: str, slug: str) -> str:
 def company_database_url(database_url: str, name: str) -> str:
     """`database_url` with only the database name replaced."""
     refused = CompanyStackError("DATABASE_URL must be a postgresql:// URL that names its database in the path.")
-    parts = urlsplit(database_url)
+    try:
+        parts = urlsplit(database_url)
+    except ValueError:
+        raise refused from None  # its message can hold the password
     if parts.scheme not in ("postgresql", "postgres"):
         raise refused
     url = f"{parts.scheme}://{parts.netloc}/{name}" + (f"?{parts.query}" if parts.query else "")

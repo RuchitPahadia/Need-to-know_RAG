@@ -73,7 +73,13 @@ def test_only_the_database_name_of_the_url_is_replaced() -> None:
 
 
 @pytest.mark.parametrize(
-    "url", ["postgresql://u:secret@h/nkrag?dbname=nkrag", "host=h dbname=nkrag password=secret", "mysql://h/nkrag"]
+    "url",
+    [
+        "postgresql://u:secret@h/nkrag?dbname=nkrag",
+        "host=h dbname=nkrag password=secret",
+        "mysql://h/nkrag",
+        "postgresql://u:secret@[h/nkrag",
+    ],
 )
 def test_a_url_that_would_still_reach_another_database_is_refused(url: str) -> None:
     with pytest.raises(CompanyStackError) as caught:
