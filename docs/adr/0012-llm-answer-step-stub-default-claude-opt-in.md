@@ -1,6 +1,6 @@
 # 0012. LLM answer step stays stub by default; Claude is opt-in and unverified this sprint
 
-- Status: Accepted
+- Status: Superseded by [0013](0013-local-first-free-llm-stack.md)
 - Date: 2026-12-20
 
 ## Context

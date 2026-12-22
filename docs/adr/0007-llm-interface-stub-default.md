@@ -1,6 +1,6 @@
 # 0007. `LLM` interface; deterministic stub by default, Claude when configured
 
-- Status: Accepted
+- Status: Accepted (amended by [0013](0013-local-first-free-llm-stack.md))
 - Date: 2026-12-20
 
 ## Context

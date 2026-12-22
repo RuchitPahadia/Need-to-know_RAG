@@ -1,7 +1,7 @@
 # Architecture Decision Records
 
 Short records of decisions that are expensive to reverse. Template: [0000-template.md](0000-template.md).
-Status is one of: Proposed, Accepted, Superseded by NNNN.
+Status is one of: Proposed, Accepted, Superseded by NNNN; an Accepted ADR may add "amended by NNNN".
 
 | ADR | Decision | Status |
 |---|---|---|
@@ -11,9 +11,11 @@ Status is one of: Proposed, Accepted, Superseded by NNNN.
 | [0004](0004-openfga-rebac.md) | OpenFGA (ReBAC) for document authorization | Accepted |
 | [0005](0005-prefilter-retrieval.md) | Pre-filter retrieval by allowed documents, with a post-check gate | Accepted |
 | [0006](0006-local-embeddings.md) | bge-small-en-v1.5 behind `Embedder`; fastembed (ONNX) runtime | Accepted |
-| [0007](0007-llm-interface-stub-default.md) | `LLM` interface; stub by default, Claude when configured | Accepted |
+| [0007](0007-llm-interface-stub-default.md) | `LLM` interface; stub by default, Claude when configured | Accepted, amended by [0013](0013-local-first-free-llm-stack.md) |
 | [0008](0008-document-source-interface.md) | `DocumentSource` interface; LocalFolderSource now, Google Drive later | Accepted |
 | [0009](0009-docker-compose-and-ci.md) | Docker compose for infra; GitHub Actions CI with service containers | Accepted |
 | [0010](0010-identity-from-signed-token.md) | Caller identity from a verified bearer token, never the request body | Accepted |
 | [0011](0011-drive-connector-per-user-oauth.md) | Google Drive connector authenticates per-user via OAuth | Accepted |
-| [0012](0012-llm-answer-step-stub-default-claude-opt-in.md) | LLM answer step stays stub by default; Claude opt-in, unverified this sprint | Accepted |
+| [0012](0012-llm-answer-step-stub-default-claude-opt-in.md) | LLM answer step stays stub by default; Claude opt-in, unverified this sprint | Superseded by [0013](0013-local-first-free-llm-stack.md) |
+| [0013](0013-local-first-free-llm-stack.md) | Local-first, free LLM stack: `openai_compat` provider, no paid key anywhere; supersedes 0012, amends 0007 | Accepted |
+| [0014](0014-remote-llm-egress-and-gemini-eval-judge.md) | Remote LLM egress policy (loopback-only by default) and the guarded, eval-only Gemini judge | Accepted |
