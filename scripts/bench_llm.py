@@ -1,4 +1,4 @@
-"""Benchmark the configured local LLM server: tokens/s, prefill speed and latency percentiles.
+"""Benchmark the configured local LLM server: tokens/s, time to first token and latency percentiles.
 
     uv run python scripts/bench_llm.py [--runs 5] [--sources 4] [--chunk-chars 1200] [--warmup 1]
 

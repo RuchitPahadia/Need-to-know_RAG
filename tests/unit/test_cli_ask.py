@@ -66,7 +66,12 @@ def patch_services(
         services = memory_services(settings, llm=make_llm(settings))
         report = await services.ingest.sync(LocalFolderSource(SAMPLE))
         assert not report.failed
-        yield services
+        try:
+            yield services
+        finally:  # as the real open_services does
+            aclose = getattr(services.llm, "aclose", None)
+            if aclose is not None:
+                await aclose()
 
     monkeypatch.setattr("core.services.open_services", opener)
     return calls
@@ -94,10 +99,13 @@ def fake_server_llm(mode: str, *, fail: bool = False) -> Callable[[Settings], LL
 
 
 def test_ask_stub(monkeypatch: pytest.MonkeyPatch) -> None:
+    utf8: list[bool] = []
+    monkeypatch.setattr("cli.llm_tools.use_utf8_output", lambda: utf8.append(True))
     calls = patch_services(monkeypatch)
     result = ask()
     assert result.exit_code == 0, result.output
     assert calls == [{"need_llm": True}]
+    assert utf8 == [True]
     assert "Answer:" in result.stdout
     assert "Sources:" in result.stdout
     assert "[S1]" in result.stdout
@@ -254,31 +262,31 @@ def test_format_answer_cleans_titles_and_flags_injection() -> None:
 
 class ClosableLLM:
     name = "closable"
-    closed = False
+    closed = 0
 
     async def answer(self, question: str, sources: Sequence[SourceChunk]) -> DraftAnswer:
         return DraftAnswer("ok [S1]", ("S1",))
 
     async def aclose(self) -> None:
-        type(self).closed = True
+        type(self).closed += 1
 
 
-def test_ask_closes_the_llm_client(monkeypatch: pytest.MonkeyPatch) -> None:
-    ClosableLLM.closed = False
+def test_ask_leaves_closing_to_open_services(monkeypatch: pytest.MonkeyPatch) -> None:
+    ClosableLLM.closed = 0
     patch_services(monkeypatch, lambda settings: ClosableLLM())
     assert ask().exit_code == 0
-    assert ClosableLLM.closed
+    assert ClosableLLM.closed == 1
 
 
-def test_ask_closes_the_llm_client_on_failure(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_ask_leaves_closing_to_open_services_on_failure(monkeypatch: pytest.MonkeyPatch) -> None:
     class Failing(ClosableLLM):
         async def answer(self, question: str, sources: Sequence[SourceChunk]) -> DraftAnswer:
             raise LLMUnavailable("LLM unavailable")
 
-    Failing.closed = False
+    Failing.closed = 0
     patch_services(monkeypatch, lambda settings: Failing())
     assert ask().exit_code == 1
-    assert Failing.closed
+    assert Failing.closed == 1
 
 
 def test_ask_does_not_read_a_key_for_the_stub(monkeypatch: pytest.MonkeyPatch) -> None:

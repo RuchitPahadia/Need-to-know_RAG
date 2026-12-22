@@ -43,6 +43,7 @@ MAX_TITLE_CHARS = 200
 FLAG_THRESHOLD = 0.5  # the same cut-off core.answer uses for `injection_flag`
 NEAR_CONTEXT_FRACTION = 0.9
 UNLOAD_TIMEOUT_S = 5.0
+PS_TIMEOUT_S = 5.0
 
 Policy = Literal["grounded", "guess"]
 NonceFactory = Callable[[str], str]  # question -> nonce
@@ -457,6 +458,25 @@ class OpenAICompatLLM:
             warnings.append("the configured LLM_MODEL is not listed by the server (pull it first)")
         return LLMCheck(self.model, models, available, tuple(warnings))
 
+    async def gpu_offload_warning(self) -> str | None:
+        """Best effort, Ollama only (`GET /api/ps`): warn when the loaded model is not entirely in VRAM. None when it
+        is, when it is not loaded, or when the server has no such endpoint (llama-server). Never raises."""
+        try:
+            client, _ = self._loop_state()
+            url = str(self._url.copy_with(path="/api/ps", query=None, fragment=None))
+            result = await self._send(client, "GET", url, None, min(self._timeout_s, PS_TIMEOUT_S))
+        except (RuntimeError, ValueError):
+            return None
+        if isinstance(result, str) or result[0] != 200:
+            return None
+        percent = _percent_in_vram(result[1], self.model)
+        if percent is None:
+            return None
+        return (
+            f"the loaded model is only partly on the GPU ({percent}% in VRAM): expect much slower answers "
+            "(check `ollama ps`)"
+        )
+
     async def unload(self) -> bool:
         """Best effort: ask an Ollama server to drop the model from memory (`keep_alive: 0`). Never raises."""
         try:
@@ -497,3 +517,18 @@ def _parse_models(raw: bytes) -> tuple[str, ...]:
         return tuple(str(m["id"]) for m in data if isinstance(m, dict) and "id" in m)
     except (ValueError, TypeError, KeyError, RecursionError):
         return ()
+
+
+def _percent_in_vram(raw: bytes, model: str) -> int | None:
+    """Percent of `model` held in VRAM per an Ollama `/api/ps` body, only when it is below 100; otherwise None."""
+    wanted = {model, f"{model}:latest"}
+    try:
+        for entry in json.loads(raw)["models"]:
+            if entry.get("name") not in wanted and entry.get("model") not in wanted:
+                continue
+            size, in_vram = entry["size"], entry["size_vram"]
+            if type(size) is int and type(in_vram) is int and 0 <= in_vram < size:
+                return in_vram * 100 // size
+    except (ValueError, TypeError, KeyError, AttributeError, RecursionError):
+        return None
+    return None

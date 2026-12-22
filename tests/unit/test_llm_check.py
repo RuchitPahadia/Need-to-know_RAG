@@ -4,8 +4,11 @@ the recording fake server over ASGITransport."""
 from __future__ import annotations
 
 import importlib.util
+import io
 import json
 import os
+import re
+import sys
 from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
@@ -50,6 +53,8 @@ def cfg(**kw: object) -> Settings:
 
 def models_transport(*ids: str) -> httpx.MockTransport:
     def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/api/ps":
+            return httpx.Response(404)  # not an Ollama server
         assert request.url.path.endswith("/models")
         return httpx.Response(200, json={"object": "list", "data": [{"id": i} for i in ids]})
 
@@ -151,6 +156,70 @@ async def test_check_notes_a_non_local_provider() -> None:
     assert result.ok
 
 
+# ------------------------------------------------------------------ GPU split (Ollama /api/ps)
+
+
+def ps_transport(ps: Callable[[httpx.Request], httpx.Response]) -> httpx.MockTransport:
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/api/ps":
+            return ps(request)
+        return httpx.Response(200, json={"data": [{"id": DEFAULT_MODEL}]})
+
+    return httpx.MockTransport(handler)
+
+
+def ps_body(size: object, size_vram: object, name: str = DEFAULT_MODEL) -> Callable[[httpx.Request], httpx.Response]:
+    entry = {"name": name, "model": name, "size": size, "size_vram": size_vram}
+    return lambda request: httpx.Response(200, json={"models": [entry]})
+
+
+@pytest.mark.parametrize(("size_vram", "percent"), [(660, 66), (0, 0), (999, 99)])
+async def test_check_warns_on_a_partial_gpu_split(size_vram: int, percent: int) -> None:
+    result = await llm_check(cfg(injection_quarantine=True), transport=ps_transport(ps_body(1000, size_vram)))
+    assert result.ok
+    assert len(result.warnings) == 1
+    assert f"only partly on the GPU ({percent}% in VRAM)" in result.warnings[0]
+
+
+def refuse(request: httpx.Request) -> httpx.Response:
+    raise httpx.ConnectError("boom", request=request)
+
+
+@pytest.mark.parametrize(
+    "ps",
+    [
+        ps_body(1000, 1000),
+        ps_body(1000, 10, name="other:7b"),
+        ps_body("1000", 10),
+        ps_body(1000, None),
+        lambda request: httpx.Response(200, json={"models": []}),
+        lambda request: httpx.Response(200, json={"models": "nope"}),
+        lambda request: httpx.Response(200, json=[1]),
+        lambda request: httpx.Response(200, text="not json"),
+        lambda request: httpx.Response(404),
+        refuse,
+    ],
+    ids=["all-vram", "other-model", "str-size", "no-vram", "idle", "bad-type", "list", "garbage", "404", "down"],
+)
+async def test_check_is_silent_and_ok_without_a_partial_split(
+    ps: Callable[[httpx.Request], httpx.Response],
+) -> None:
+    result = await llm_check(cfg(injection_quarantine=True), transport=ps_transport(ps))
+    assert result.ok
+    assert result.warnings == ()
+
+
+async def test_check_asks_ps_on_the_server_root() -> None:
+    seen: list[str] = []
+
+    def ps(request: httpx.Request) -> httpx.Response:
+        seen.append(str(request.url))
+        return httpx.Response(404)
+
+    await llm_check(cfg(), transport=ps_transport(ps))
+    assert seen == ["http://127.0.0.1:11434/api/ps"]
+
+
 # ------------------------------------------------------------------ CLI
 
 
@@ -214,6 +283,55 @@ def test_settings_error_lines_name_the_field() -> None:
     assert settings_error_lines(info.value) == [
         "invalid setting llm_timeout_s: Input should be greater than or equal to 1"
     ]
+
+
+# ------------------------------------------------------------------ UTF-8 output
+
+
+class Tty(io.TextIOWrapper):
+    def isatty(self) -> bool:
+        return True
+
+
+def redirected(monkeypatch: pytest.MonkeyPatch, platform: str, cls: type[io.TextIOWrapper]) -> io.TextIOWrapper:
+    stream = cls(io.BytesIO(), encoding="cp1252")
+    monkeypatch.delenv("PYTHONIOENCODING", raising=False)
+    monkeypatch.setattr(sys, "platform", platform)
+    monkeypatch.setattr(sys, "stdout", stream)
+    monkeypatch.setattr(sys, "stderr", stream)
+    return stream
+
+
+def test_redirected_windows_output_is_utf8(monkeypatch: pytest.MonkeyPatch) -> None:
+    stream = redirected(monkeypatch, "win32", io.TextIOWrapper)
+    tools.use_utf8_output()
+    stream.write("\u2192 \u65e5 \ud800")
+    stream.flush()
+    assert stream.buffer.getvalue() == "\u2192 \u65e5 ?".encode()  # type: ignore[attr-defined]
+
+
+@pytest.mark.parametrize(("platform", "cls"), [("linux", io.TextIOWrapper), ("win32", Tty)])
+def test_consoles_and_other_platforms_are_left_alone(
+    monkeypatch: pytest.MonkeyPatch, platform: str, cls: type[io.TextIOWrapper]
+) -> None:
+    stream = redirected(monkeypatch, platform, cls)
+    tools.use_utf8_output()
+    assert stream.encoding == "cp1252"
+
+
+def test_an_explicit_pythonioencoding_wins(monkeypatch: pytest.MonkeyPatch) -> None:
+    stream = redirected(monkeypatch, "win32", io.TextIOWrapper)
+    monkeypatch.setenv("PYTHONIOENCODING", "cp1252")
+    tools.use_utf8_output()
+    assert stream.encoding == "cp1252"
+
+
+def test_cli_check_switches_output_encoding(monkeypatch: pytest.MonkeyPatch, cli_llm: Callable[..., None]) -> None:
+    calls: list[bool] = []
+    monkeypatch.setattr(tools, "use_utf8_output", lambda: calls.append(True))
+    cli_llm(cfg(), models_transport(DEFAULT_MODEL))
+    assert runner.invoke(cli_main.app, ["llm-check"]).exit_code == 0
+    assert calls == [True]
 
 
 # ------------------------------------------------------------------ percentile and synthetic prompts
@@ -280,7 +398,7 @@ async def test_bench_measures_prefill_and_decode() -> None:
     assert summary.ok
     assert summary.failures == 0
     assert [round(r.total_s, 2) for r in summary.runs] == [2.5, 4.0]
-    assert summary.runs[0].prefill_tps == pytest.approx(200.0)  # 100 prompt tokens / 0.5 s
+    assert summary.runs[0].to_first_token_tps == pytest.approx(200.0)  # 100 prompt tokens / 0.5 s
     assert summary.runs[0].decode_tps == pytest.approx(10.0)  # 20 further tokens / 2.0 s
     assert summary.prompt_tokens == 100
     # The body is the production request, streamed.
@@ -293,13 +411,14 @@ async def test_bench_measures_prefill_and_decode() -> None:
     text = "\n".join(lines)
     assert "p50" in text
     assert "p95 4.00 s" in text
-    assert "prefill  150 tok/s" in text  # median of 200
-    assert 100
+    # median of 100/0.5 and 100/1.0
+    assert "prompt tokens / time to first token  150 tok/s" in text
+    assert "prefill  " not in text
     assert "ZQX-SECRET-REPLY" not in text
     assert "Employees accrue" not in text
 
 
-async def test_bench_prompts_are_identical_and_warmup_is_discarded() -> None:
+async def test_bench_sends_a_fresh_nonce_per_request_and_discards_warmup() -> None:
     bodies: list[bytes] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -310,7 +429,10 @@ async def test_bench_prompts_are_identical_and_warmup_is_discarded() -> None:
         cfg(), runs=3, warmup=2, sources=2, chunk_chars=300, transport=httpx.MockTransport(handler)
     )
     assert len(bodies) == 5
-    assert len(set(bodies)) == 1
+    assert len(set(bodies)) == 5  # no two alike, so no prompt cache can answer a measured run
+    nonces = [re.search(rb"<<<END ([0-9a-f]+)>>>", body) for body in bodies]
+    assert all(nonces)
+    assert len({body.replace(m.group(1), b"N") for body, m in zip(bodies, nonces, strict=True) if m}) == 1
     assert len(summary.runs) == 3
 
 
@@ -322,6 +444,26 @@ async def test_bench_counts_failures_and_reports_no_runs() -> None:
     text = "\n".join(format_bench(summary))
     assert "no successful runs" in text
     assert "ZQX-ERROR-BODY" not in text
+
+
+@pytest.mark.parametrize(
+    ("status", "body", "expected"),
+    [
+        (400, "request (6390 tokens) exceeds the available context size (4096 tokens) ZQX", "longer than the server"),
+        (400, '{"error":{"type":"exceed_context_size_error","message":"ZQX"}}', "longer than the server"),
+        (400, "invalid reasoning_effort ZQX", "rejected the request"),
+        (503, "ZQX", "HTTP 503"),
+    ],
+)
+async def test_bench_explains_http_failures_without_echoing_the_body(status: int, body: str, expected: str) -> None:
+    transport = httpx.MockTransport(lambda request: httpx.Response(status, text=body))
+    summary = await bench_llm(cfg(), runs=3, warmup=1, transport=transport)
+    assert summary.failures == 3
+    assert len(summary.failure_notes) == 1
+    text = "\n".join(format_bench(summary))
+    assert "0 ok / 3 failed" in text
+    assert expected in text
+    assert "ZQX" not in text
 
 
 async def test_bench_transport_error_is_a_failed_run() -> None:
@@ -336,7 +478,7 @@ async def test_bench_without_usage_reports_na() -> None:
     summary = await bench_llm(cfg(), runs=1, warmup=0, transport=transport, clock=ticking_clock(0.0, 0.1, 0.4))
     assert summary.ok
     text = "\n".join(format_bench(summary))
-    assert "prefill  n/a" in text
+    assert "time to first token  n/a" in text
     assert "decode   n/a" in text
 
 
