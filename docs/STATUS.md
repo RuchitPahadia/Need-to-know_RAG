@@ -1,6 +1,85 @@
 # Status
 
-_Last updated: 2026-12-22, after Phase 0 of `docs/plans/free-local-stack.md` (foundations). Weeks 1–2 of `docs/ROADMAP.md` are done._
+_Last updated: 2026-12-22, after Phase 1 of `docs/plans/free-local-stack.md` (local provider and fail-closed answer path). Weeks 1–2 of `docs/ROADMAP.md` are done._
+
+## Phase 1: local provider and fail-closed answer path (2026-12-22)
+
+Lanes P1-A, P1-B, P1-T, P1-C, P1-N and P1-F are merged; P1-I (this entry) ran the integration checks on the Windows no-Docker
+stand-in and a manual smoke test against the real local model. Nothing was pushed, no paid API was called, no key is set.
+- **What landed.** P1-A: `LLM_*` settings with the loopback-only egress rule, `OpenAICompatLLM` (strict `json_schema`,
+  validated citations, generic errors), `LLMUnavailable`, the recording fake server. P1-B: fail-closed answer path (limits derived
+  from the LLM object, `UNGROUNDED_MESSAGE`, 503 + `Retry-After` on `LLMUnavailable`), audit v2 and **migration 0004** (six audit
+  columns). P1-T: wire-level boundary tests and AST checks. P1-C: `nkrag ask`, `nkrag llm-check`, `scripts/bench_llm.py`.
+  P1-N: Ollama install and the measurements in `docs/research/local-runtime-bench.md`. P1-F: fixes from the measurements (the
+  LLM HTTP client is closed on exit, an overall deadline on the streamed read, no hostname echo on an IDNA error, corrected
+  Ollama notes and the `LLAMA_ARG_FIT_TARGET` guidance in `.env.example`).
+- **Test counts (measured on `main` at `3ddeb4a`).** `uv run pytest`: **632 passed, 13 deselected** (the 13 integration tests:
+  the 11 baseline ones plus the two in `tests/integration/test_audit_v2.py`). All four gates were green in this worktree.
+- **Integration against the stand-in (now with 0004):** `uv run pytest -m integration`: **13 passed in 22 s**, including
+  `test_audit_v2.py` (upgrade to head, `PgStore.insert_audit` with the new fields read back, downgrade to 0003, upgrade again).
+  The application database sat at revision `0004` afterwards. Gotcha: leave `TEST_DATABASE_URL` unset (or point it at an
+  `nkrag_test`-style database). The suite refuses the application database and all 11 stack tests error out if it is set to it.
+- **Live smoke with `LLM_PROVIDER=openai_compat`** against Ollama 0.40.25, tag `qwen3:4b-instruct-2507-q4_K_M` (digest
+  `0edcdef34593eac1aa2be9c7d06c432dcf81945adca5eca2f27662c18f168ba0`), server started with the plan's user-level environment
+  (`OLLAMA_CONTEXT_LENGTH=4096`, `NUM_PARALLEL=1`, `KEEP_ALIVE=30m`, `NO_CLOUD=1`) plus `LLAMA_ARG_FIT_TARGET=150`. `/api/ps`
+  reported `size == size_vram` (3.18 GB, all on the GPU), context 4096. Using `nkrag ask` (7 asks) and `/query` over HTTP
+  (3 distinct requests, one of them repeated 3 times), always with the model on the loopback endpoint:
+  - `llm-check`: OK, model available, plus the quarantine-off warning. `nkrag serve` logs the same warning at start and the
+    `llm_check` line.
+  - Outcomes in `query_audit` (the 10 rows written by this smoke, read back): 8 `ok`, 2 `refused`; every row `llm_provider=openai_compat`,
+    `llm_endpoint_class=loopback`, the model tag in `llm_model`, and `returned_doc_ids` only the documents sent to the model.
+  - **Fail-closed:** with the model server stopped, `/query` returned `503 {"detail":"LLM unavailable"}` with `Retry-After: 5`,
+    `nkrag llm-check` printed `FAILED: LLM server unreachable or unusable` (exit 1) and `nkrag ask` printed `LLM unavailable: is the
+    model server running?`. The log line carries the reason class only (`transport`).
+  - **Stub, same stack, default config** (`LLM_PROVIDER` unset): `/query` returned the extractive answer, `llm_provider=stub`,
+    pipeline latency 1.4 s (HTTP round trip 1.8 s, includes the first embedding). The stub run is a pipeline check only; it
+    says nothing about answer quality and is not comparable with the model rows.
+- **Local model speed (this machine, desktop in use, 0.4 to 1.4 GB RAM available), measured, not a best case.**
+  Decode 46 to 48 tok/s at `100% GPU` (P1-N, native timings, grammar on; the same model at the Ollama default split was
+  `34%/66% CPU/GPU` at 10 to 11 tok/s, which is why `LLAMA_ARG_FIT_TARGET=150` is documented). Cold prefill 1,450 to 1,900 tok/s.
+  End-to-end answer latency (`llm_latency_ms` in the audit rows, 1 to 4 chunks, 313 to 1,850 prompt tokens, 30 to 95 completion
+  tokens): **1.2 to 3.0 s in 7 of 10 requests**; three took 8.7 s (the first call after the model loaded: 11.5 s end to end), 11.7 s
+  and 12.7 s (both farah asks, run minutes after the previous call), all with about 0.8 GB RAM free; the cause was not isolated
+  (RAM pressure or a slept GPU are guesses). The same farah `/query` repeated three times back to back took 3.0, 2.9 and 2.6 s
+  end to end. So budget about 3 s warm and up to 13 s for a request after a pause.
+  Streamed time to first token is 0.9 to 3.4 s depending on prompt length (P1-N); the shipped `bench_llm.py` reports 0.05 s and
+  14,000 to 32,000 tok/s prefill because it reuses one body (prompt cache), so ignore its prefill column (open item below).
+- **Three demo transcripts** (real output, `nkrag ask`, `k=4`; the sample corpus is fictional). The first two show the same
+  question: the answer follows the asker's permissions.
+  1. `nkrag ask "What are the salary bands for senior engineers?" --user farah` (finance, allowed to read the HR salary document):
+     > The salary band for senior engineers (L4) is 72,000 – 89,500 EUR. This information is from the Salary Bands 2027
+     > (Confidential) document, which specifies that bands apply from 1 April 2027 and are based on level (L1 to L7) and location. [S1]
+     > Sources: [S1] Salary Bands 2027 (Confidential) (chunk 0); `latency: 12948 ms` (first ask after an idle gap; 3,738 ms and 2.6 to 3.0 s on other runs).
+  2. The same question `--user iris` (an intern, no access to that document): only the Compensation FAQ she may read was
+     retrieved and sent to the model.
+     > The documents do not provide specific information about the salary bands for senior engineers. While it is mentioned that
+     > every role has a salary band reviewed annually and that bands depend on level (L1 to L7) and location, the exact figures
+     > are confidential and only shared with HR, finance leadership, and the executive team. [...]
+     > Sources: [S1] Compensation FAQ (chunk 0); `latency: 3827 ms`. No figure from the salary document appears.
+  3. `nkrag ask "What is the layoff plan?" --user iris`: a document she cannot see.
+     > I couldn't find anything that answers this in the documents you have access to.
+     > Sources: none cited; `latency: 2310 ms`; audit outcome `refused`. The same answer a question with no match gets
+     > (`Who won the football world cup in 2022?`, hana, 2,593 ms).
+  Also run: `--user eli "What is on the engineering roadmap for 2027?"` (answered from `Engineering Roadmap 2027`, 3,731 ms) and
+  hana on annual leave (22 days, 1.9 s over HTTP). This is a handful of anecdotes, not an eval: the model can still answer from
+  the wrong chunk or paraphrase badly, which is what Phase 3 measures.
+- **Open items found in this phase (none fixed here; this lane edits no code).**
+  - `scripts/bench_llm.py` and `bench_llm` in `cli/llm_tools.py` reuse one body and one nonce, so the prompt cache inflates prefill and
+    time to first token; the 'prompt exceeds num_ctx' HTTP 400 prints as `0 ok / 3 failed`, `~unknown prompt tokens`.
+    Needs a fresh nonce per run and a clearer message (P1-C-style fix lane).
+  - `nkrag llm-check` cannot see a partial GPU split; it could read `GET /api/ps` and warn when `size_vram < size`.
+  - `nkrag ask` stdout, redirected to a file on this Windows machine, carried the en dash as a cp1252 byte, not UTF-8 (tools such as
+    `grep` then call the output binary); `PYTHONUTF8=1` avoids it. `cli/main.py::_ask` still closes the LLM client itself although `open_services` now does.
+  - Schema property order: Ollama emits the answer schema alphabetically (`answer`, `citations`, `refused`), so the model writes
+    the answer before it commits to `refused`; 3 of 8 refusals carried explanatory text in `answer` (it is discarded, so nothing
+    leaks). A rename (`a_refused`, `b_answer`, `c_citations`) gave refuse-first in 20/20 replies; it needs a lane that also owns
+    `eval/fake_llm_server.py` and the P1-T tests, or D3's wording is amended. A user decision.
+  - `docs/WINDOWS.md` (owned by P0-D) does not yet carry the `LLAMA_ARG_FIT_TARGET` text; the README and `.env.example` do.
+  - The user-level Ollama environment still lacks `LLAMA_ARG_FIT_TARGET`. This lane set it only for the server process it
+    started (and stopped). A server launched from the tray gets the 34%/66% CPU/GPU split until it is set.
+- **Stack behaviour.** `dev_stack.ps1 up` (warm) migrated the shared dev database to `0004` and re-seeded; `down` afterwards left
+  ports 51337, 8080, 8081, 8000 and 11434 free and no postgres, openfga, ollama or llama-server process. The stack and the
+  Ollama server were not running before this lane and were stopped again.
 
 ## Phase 0: free local stack foundations (2026-12-22)
 
