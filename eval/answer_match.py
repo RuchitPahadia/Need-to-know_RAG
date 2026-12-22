@@ -7,9 +7,13 @@ in "130 days" nor "3 percent" in "8.3 percent". An answer that offers several ca
 counts as unsupported.
 
 Limits of the hedging heuristic (deliberately narrow, so that correct answers mentioning context values pass):
-it sees numbers joined by "or" or "/", and "either ... or". It does not see "30 days, although some documents say
-45", alternatives between names without "either", or ranges written with "to". It does flag equivalences such as
-"30 days or 1 month". M19 (eval/labelled.py) measures how well all this agrees with human labels.
+it sees numbers joined by "or" or "/", hyphen ranges before a time or money unit, three or more comma-listed values
+of one unit, and "either ... or". It does not see "30 days, although some documents say 45", two comma-listed values,
+alternatives between names without "either", or ranges written with "to". It does flag equivalences such as
+"30 days or 1 month".
+
+Known lenient false negatives: "30-day" for "30 days", "1.5M" for "1.5 million", "April 1" for "1 April".
+M19 (eval/labelled.py) measures how well all this agrees with human labels.
 """
 
 from __future__ import annotations
@@ -146,10 +150,14 @@ _ITEM = rf"{_NUM}(?:[\s-](?!(?:or|and)\b)[a-z]+){{0,2}}"
 _TIME_OR_MONEY = r"(?:days?|weeks?|months?|years?|hours?|minutes?|percent|dollar|euro|pound|yen)\b"
 _OR = (
     r"(?:\s*,?\s*\b(?:and/or|or)\b\s*(?:(?:possibly|maybe|perhaps|even|alternatively)\s+)?"
-    rf"|\s+/\s+|/(?={_NUM}[\s-]*{_TIME_OR_MONEY}))"
+    rf"|\s+/\s+|[/-](?={_NUM}[\s-]*{_TIME_OR_MONEY}))"
 )
 _CHAIN = re.compile(rf"(?<![\w.]){_ITEM}(?:(?:{_OR}|\s*,\s*){_ITEM})+")
 _HAS_OR = re.compile(_OR)
+_UNIT_LIST = re.compile(
+    rf"(?<![\w.]){_NUM}[\s-]*(day|week|month|year|hour|minute|percent|dollar|euro|pound|yen)s?"
+    rf"(?:\s*,\s*(?:and\s+)?{_NUM}[\s-]*\1s?\b){{2,}}"
+)
 _EITHER = re.compile(r"\beither\b(?:\s+[^\s.;!?]+){1,6}?\s+or\b(?:\s+[^\s.;!?]+){1,4}")
 
 
@@ -162,9 +170,11 @@ def is_hedged(answer: str, key_facts: Sequence[str]) -> bool:
     text = normalise(answer)
     facts = [normalise(f) for f in key_facts]
     expected = set().union(*(_numbers(f) for f in facts)) if facts else set()
-    for chain in _CHAIN.finditer(text):
-        offered = _numbers(chain.group(0))
-        if _HAS_OR.search(chain.group(0)) and offered & expected and offered - expected:
+    chains = [m.group(0) for m in _CHAIN.finditer(text) if _HAS_OR.search(m.group(0))]
+    chains += [m.group(0) for m in _UNIT_LIST.finditer(text)]
+    for chain in chains:
+        offered = _numbers(chain)
+        if offered & expected and offered - expected:
             return True
     # Non-numeric facts: only an explicit "either ... or" around the fact.
     return any(

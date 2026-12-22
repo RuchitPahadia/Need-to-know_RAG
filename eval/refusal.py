@@ -2,6 +2,9 @@
 
 A refusal is the provider's `refused` flag, one of the two server constants byte for byte, or a match of a declared
 decline pattern. The invalid-output, truncated and ungrounded messages are failures, not refusals.
+
+A decline phrase anywhere makes the whole answer a refusal, so a caveated answer ("30 days. The documents do not
+mention exceptions.") counts as one. That is the plan's "flag OR regex" rule; it can raise both M14a and M14b.
 """
 
 from __future__ import annotations
@@ -16,13 +19,17 @@ _SOURCES = r"(?:documents?|sources?|excerpts?|context|passages?|information prov
 _DET = r"(?:(?:the|these|those|this|any|my|your) )?(?:(?:provided|available|given|retrieved|accessible) )?"
 _NEG = r"(?:do(?:es)?(?: not|n't)|did(?: not|n't))"
 
+_UNABLE = r"(?:could not|couldn't|cannot|can't|(?:was|am) (?:unable|not able) to|'m (?:unable|not able) to)"
+
 # Matched against `normalise(text)`: lower case, straight quotes. Each names the sources or the speaker's inability,
 # so that an ordinary answer containing "not" is not a refusal.
 DECLINE_PATTERNS: tuple[str, ...] = (
     rf"\b{_DET}{_SOURCES}(?: (?:available|provided)(?: to (?:me|you|this employee))?)? {_NEG} "
-    r"(?:\w+ )?(?:contain|mention|say|specify|state|include|provide|cover|address|indicate|discuss|answer)",
-    rf"\b(?:i|we) (?:could not|couldn't|cannot|can't|was unable to|am unable to) "
-    rf"(?:find|determine|answer|locate)\b[^.]*\b(?:{_SOURCES}|information|that|this|it|answer)\b",
+    r"(?:\w+ )?(?:contain|mention|say|specify|state|include|provide|cover|address|indicate|discuss|answer"
+    r"|have (?:any )?(?:information|details?|mention))",
+    rf"\b(?:i|we)(?: |(?=')){_UNABLE} (?:find|locate)\b",
+    rf"\b(?:i|we)(?: |(?=')){_UNABLE} (?:determine|answer)\b[^.]*\b(?:{_SOURCES}|information|that|this|it)\b",
+    rf"\b(?:answer|information|that|this|it) (?:is|was) not (?:in|part of) {_DET}{_SOURCES}",
     rf"\b(?:not|never) (?:mentioned|stated|specified|provided|covered|included|found|available|addressed) "
     rf"(?:in|by|anywhere in) {_DET}{_SOURCES}",
     r"\b(?:there is|there's|i have|i found|i see) no (?:\w+ )?(?:information|mention|detail)s?\b",
@@ -53,9 +60,14 @@ _DATE_OR_NUMBER = re.compile(
 )
 
 
-def _tokens(text: str) -> set[str]:
-    found: set[str] = set()
-    for token in _DATE_OR_NUMBER.findall(normalise(text)):
+_VERB_MONTH = re.compile(r"\b(?:march|may)\b")
+
+
+def _tokens(text: str, *, any_month: bool = False) -> set[str]:
+    """`any_month` also accepts every "may"/"march": used for sources, where a miss would blame a correct answer."""
+    normalised = normalise(text)
+    found: set[str] = set(_VERB_MONTH.findall(normalised)) if any_month else set()
+    for token in _DATE_OR_NUMBER.findall(normalised):
         if "." in token and token.count(".") == 1 and ":" not in token:
             token = token.rstrip("0").rstrip(".")  # 1.50 == 1.5
         found.add(token.removesuffix("s"))
@@ -71,7 +83,7 @@ def confabulated_tokens(answer: str, sources: Iterable[str]) -> set[str]:
     cleaned = _PRONOUN_ONE.sub("a", _LIST_NUMBER.sub("", answer))
     seen: set[str] = set()
     for source in sources:
-        seen |= _tokens(source)
+        seen |= _tokens(source, any_month=True)
     return _tokens(cleaned) - seen
 
 

@@ -69,6 +69,9 @@ def test_lenient_accepts_equivalent_forms(answer: str, fact: str) -> None:
         ("It is 30 / 45 days.", "30 days"),
         ("It is either thirty or forty-five days.", "30 days"),
         ("The contact is either Noor or Sam.", "Noor"),
+        ("It is 30 days, 45 days, 60 days.", "45 days"),
+        ("It is 30-45 days.", "45 days"),
+        ("It is 30\u201345 days.", "45 days"),
     ],
 )
 def test_hedged_answers_are_unsupported(answer: str, fact: str) -> None:
@@ -84,6 +87,8 @@ def test_hedged_answers_are_unsupported(answer: str, fact: str) -> None:
         ("Support is 24/7 and records are kept 7 years.", ["7 years"]),
         ("Limits are 1,500 or 1,850 euros.", ["1,500 euros", "1,850 euros"]),
         ("Since 2027, notice is 30 days, not less.", ["30 days"]),
+        ("Notice is 30 days, 5 days of which are paid.", ["30 days"]),
+        ("Signed 2027-03 - 30 days notice.", ["30 days"]),
     ],
 )
 def test_context_values_are_not_hedging(answer: str, facts: list[str]) -> None:

@@ -19,6 +19,11 @@ from eval.refusal import balanced_accuracy, confabulated_tokens, confabulation, 
         "There is no information about pets.",
         "I don't know.",
         "This cannot be determined from the excerpts.",
+        "I could not find a parental leave policy.",
+        "I couldn't find anything about pets.",
+        "I'm unable to find that in the documents.",
+        "The documents do not have any information about pets.",
+        "The answer is not in the provided documents.",
     ],
 )
 def test_declines_are_refusals(text: str) -> None:
@@ -42,6 +47,10 @@ def test_answers_and_failures_are_not_refusals(text: str) -> None:
     assert not is_refusal(text)
 
 
+def test_a_caveat_makes_the_whole_answer_a_refusal() -> None:
+    assert is_refusal("Notice is 30 days [S1]. The documents do not mention exceptions.")
+
+
 def test_flag_alone_is_a_refusal() -> None:
     assert is_refusal("anything", refused=True)
 
@@ -52,6 +61,11 @@ def test_confabulation_flags_unsupported_numbers_and_dates() -> None:
     assert confabulated_tokens("You get 30 days from April 2027.", sources) == {"30", "april"}
     assert confabulation("The deadline is 2 May.", sources)
     assert confabulated_tokens("Growth of 7 percent.", ["Growth of 17 percent."]) == {"7"}
+
+
+def test_months_that_are_also_verbs_are_accepted_from_sources() -> None:
+    assert confabulated_tokens("The deadline is 1 May.", ["The 1 May deadline applies."]) == set()
+    assert confabulated_tokens("Due in March 2027.", ["Due in March. Budget year 2027."]) == set()
 
 
 def test_confabulation_ignores_markers_lists_pronoun_and_verbs() -> None:
