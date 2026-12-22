@@ -386,3 +386,69 @@ async def test_the_check_does_not_hold_up_the_event_loop(tmp_path: Path, monkeyp
 
 def test_the_question_limit_is_the_api_limit() -> None:
     assert MAX_QUESTION_CHARS == API_MAX_QUESTION_CHARS
+
+
+async def test_a_file_that_cannot_be_parsed_is_warned_and_left_out_of_the_check(tmp_path: Path) -> None:
+    root = write(tmp_path)
+    (root / "docs" / "broken.pdf").write_bytes(b"not a pdf")
+    (root / "docs" / "latin.md").write_bytes(b"caf\xe9")
+    result = await check(company(root))
+    assert result.report.can_load
+    assert {d.path for d in result.report.documents} == set(DOCS)
+    for path in ("broken.pdf", "latin.md"):
+        assert any(w.startswith(f"{path} ") and "will not be loaded" in w for w in result.report.warnings)
+
+
+async def test_a_yaml_mistake_is_placed(tmp_path: Path) -> None:
+    result = await check(company(write(tmp_path, "users: [ada\nadmins: [ada]\n")))
+    [problem] = result.report.problems
+    assert "not valid YAML at line 2, column 7" in problem
+    assert "started at line 1" in problem
+
+
+@pytest.mark.parametrize(
+    "acl",
+    ["a: &a [x]\ngroups: {g: *a, h: *a}\nusers: [ada]\n", "users: [ada]\n#" + "x" * 300_000],
+    ids=["alias", "too-big"],
+)
+async def test_a_manifest_that_could_blow_up_is_not_read(tmp_path: Path, acl: str) -> None:
+    root = write(tmp_path, acl)
+    result = await check(company(root))
+    assert not result.report.can_load
+    assert result.report.warnings == []
+    assert any("acl.yaml" in p for p in result.report.problems)
+    assert manifest_users(root) == []
+
+
+async def test_lone_surrogates_in_names_and_titles_do_not_break_the_check(tmp_path: Path) -> None:
+    root = write(tmp_path, ACL.replace('bo.md: { viewers: ["user:bo"] }', 'bo.md: { title: "bad \\ud800" }'))
+    try:
+        (root / "docs" / "bad\udcff.md").write_text("# Odd", encoding="utf-8")
+    except (OSError, UnicodeError):
+        pytest.skip("this file system refuses the name")
+    result = await check(company(root))
+    result.report.model_dump_json()
+    assert result.report.can_load
+    assert any("name" in w and "skipped" in w for w in result.report.warnings)
+    services = memory_services(make_settings())
+    assert load_outcome(await load(services, result)).ok
+    titles = [d.title for d in await services.store.list_documents("local")]
+    assert "bad ?" in titles
+
+
+@pytest.mark.parametrize("name", ["acl.yaml", "company.yaml"])
+async def test_linked_settings_files_are_not_followed(tmp_path: Path, name: str) -> None:
+    write(tmp_path / "acme")
+    (tmp_path / "acme" / "company.yaml").write_text("name: Real Acme\n", encoding="utf-8")
+    other = write(tmp_path / "evil")
+    (other / name).unlink(missing_ok=True)
+    try:
+        (other / name).symlink_to(tmp_path / "acme" / name)
+    except OSError:
+        pytest.skip("no right to make symlinks")
+    listed = find_company(list_companies(tmp_path), "evil")
+    assert listed is not None
+    assert listed.name == "evil"
+    result = await check(listed)
+    said = result.report.problems if name == "acl.yaml" else result.report.warnings
+    assert any(name in s and "link" in s for s in said)

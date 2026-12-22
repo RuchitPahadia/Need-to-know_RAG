@@ -12,6 +12,7 @@ from pathlib import Path
 from uuid import UUID
 
 import yaml
+from pypdf import PdfWriter
 
 from core.companies import SAMPLE_SLUG, CheckResult, Company, check, find_company, list_companies
 from core.config import PROJECT_ROOT
@@ -120,8 +121,12 @@ async def test_the_acl_example_in_the_guide_loads(tmp_path: Path) -> None:
     example = next(b for b in re.findall(r"```yaml\n(.*?)```", guide, re.DOTALL) if "users:" in b)
     for name in yaml.safe_load(example)["documents"]:
         (tmp_path / "docs" / name).parent.mkdir(parents=True, exist_ok=True)
-        # A real PDF is not needed: the check reads the bytes and takes the title from acl.yaml.
-        (tmp_path / "docs" / name).write_text(f"# {name}\n", encoding="utf-8")
+        if name.endswith(".pdf"):  # the check parses it, as a load would
+            pdf = PdfWriter()
+            pdf.add_blank_page(width=72, height=72)
+            pdf.write(tmp_path / "docs" / name)
+        else:
+            (tmp_path / "docs" / name).write_text(f"# {name}\n", encoding="utf-8")
     (tmp_path / "acl.yaml").write_text(example, encoding="utf-8")
 
     result = await check(Company("corner-bakery", "Corner Bakery", tmp_path))

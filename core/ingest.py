@@ -200,6 +200,7 @@ class IngestService:
                     rec is not None
                     and rec.status == "active"
                     and rec.content_sha256 == content_sha
+                    and rec.title == doc.title  # the manifest can rename a document without touching it
                     and rec.embedding_model == self.embedder.model_name
                     and rec.scorer_fingerprint == self.scorer_fp  # "" (pre-0003 rows) => rescored once
                 ):
