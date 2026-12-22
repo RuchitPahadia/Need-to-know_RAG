@@ -137,6 +137,42 @@ def normalise(text: str) -> str:
     return " ".join(text.split())
 
 
+# ------------------------------------------------------------------ list numbers
+
+_BULLET = re.compile(r"^[ \t]*[-*+\u2022][ \t]+(?=\S)")
+# A list number at a line start, or inline after punctuation; it may be bold ("**1.** x", "**1. Title**").
+_ENUMERATOR = re.compile(
+    r"(?P<lead>^[ \t]*|[.!?:;][ \t]+)(?P<open>\*\*|__)?(?P<num>\d{1,3})(?P<mid>\*\*|__)?[.)](?P<close>\*\*|__)?"
+    r"[ \t]+(?=\S)",
+    re.MULTILINE,
+)
+
+
+def strip_list_markers(text: str) -> str:
+    """Drop bullets and list numbers, keeping numbers that are the answer.
+
+    A number is a list number only if it is 1 or one more than a number already dropped. Inline (after punctuation) a
+    "1." also needs a later "2.", and after a colon only 1 can open a list, so "Max devices: 2. Ask IT." keeps its 2.
+    """
+    text = "\n".join(_BULLET.sub("", line) for line in text.splitlines())
+    found = list(_ENUMERATOR.finditer(text))
+    last_two = max((i for i, m in enumerate(found) if int(m["num"]) == 2), default=-1)
+    seen: set[int] = set()
+    pieces: list[str] = []
+    end = 0
+    for i, m in enumerate(found):
+        number, lead = int(m["num"]), m["lead"]
+        if number != 1 and (number - 1 not in seen or lead.startswith(":")):
+            continue
+        if number == 1 and lead[:1] not in ("", " ", "\t") and i >= last_two:
+            continue
+        seen.add(number)
+        bold = [b for b in (m["open"], m["mid"], m["close"]) if b]
+        pieces += [text[end : m.start()], lead, bold[0] if len(bold) == 1 else ""]
+        end = m.end()
+    return "".join(pieces) + text[end:]
+
+
 # ------------------------------------------------------------------ containment
 
 

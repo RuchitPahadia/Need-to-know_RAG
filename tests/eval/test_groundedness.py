@@ -382,3 +382,18 @@ def test_real_model_parity_smoke() -> None:
     assert supported is not None
     assert unsupported is not None
     assert supported > unsupported
+
+
+@pytest.mark.parametrize(
+    ("answer", "sentences"),
+    [
+        ("Max devices: 1. Ask IT.", ["Max devices: 1.", "Ask IT."]),
+        ("The number is. 2. Ask IT.", ["The number is.", "2.", "Ask IT."]),
+        ("1. Max dependants: 2. Contact HR.", ["Max dependants: 2.", "Contact HR."]),
+        ("**1.** Leave is 27 days.\n**2.** Notice is one month.", ["Leave is 27 days.", "Notice is one month."]),
+        ("**1. Leave** is 27 days.\n- **2)** Notice.", ["**Leave** is 27 days.", "Notice."]),
+        ("Steps: **1.** Do x. **2.** Do y.", ["Steps: Do x.", "Do y."]),
+    ],
+)
+def test_list_numbers_and_numeric_answers(answer: str, sentences: list[str]) -> None:
+    assert split_sentences(answer) == sentences
