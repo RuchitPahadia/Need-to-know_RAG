@@ -131,7 +131,7 @@ def score_answer(
     time (never concatenated, so nothing is truncated away).
     """
     sentences = split_sentences(answer)
-    if refused or not sentences:
+    if refused:
         return AnswerGrounding("refused", ())
     cited = [sources[h] for h in dict.fromkeys(cited_handles) if h in sources]
     premises = cited or list(sources.values())
@@ -159,7 +159,7 @@ def summarise(results: Sequence[AnswerGrounding]) -> GroundednessSummary:
 
 @dataclass(frozen=True)
 class Perturbation:
-    """An extractive-good answer and a swap of its key fact for another corpus value of the same document."""
+    """An extractive-good answer on `premise`, and a swap of its key fact for a corpus value not in that premise."""
 
     premise: str
     answer: str
@@ -314,6 +314,9 @@ class HHEMOnnxScorer:
         if tokenizer is None:
             tokenizers = importlib.import_module("tokenizers")
             tokenizer = tokenizers.Tokenizer.from_str(files["tokenizer.json"].decode("utf-8"))
+            # a saved truncation or padding setting would silently cut the hypothesis off or add attended pads
+            tokenizer.no_truncation()
+            tokenizer.no_padding()
         if session is None:
             ort = importlib.import_module("onnxruntime")
             if _version(ort.__version__) < _version(self.pin.min_onnxruntime):

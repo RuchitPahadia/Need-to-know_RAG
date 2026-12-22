@@ -130,6 +130,10 @@ def test_score_answer_cited_uncited_refused_and_summary() -> None:
     assert summary.mean == pytest.approx(2.5 / 3)
     assert summarise([unmeasured]).mean is None
 
+    empty = score_answer(FakeGroundedness(), "[S1]", ("S1",), sources)  # nothing to score is not a refusal
+    summary = summarise([empty])
+    assert (empty.kind, summary.n_refused, summary.n_unscored) == ("cited", 0, 1)
+
 
 def test_validity_check() -> None:
     premise = "Leave is 27 days. Notice is one month."
@@ -196,6 +200,28 @@ def test_long_premise_is_windowed_and_the_hypothesis_is_never_cut(tmp_path: Path
     assert set(words) <= seen
 
     assert scorer.score("p", " ".join(["long"] * 40)) is None  # no room left for any premise
+
+
+def test_saved_truncation_and_padding_are_switched_off(tmp_path: Path) -> None:
+    tokenizers = pytest.importorskip("tokenizers")
+    words = ["[UNK]", "[PAD]", "check", "claim", "final", "w"]
+    real = tokenizers.Tokenizer(tokenizers.models.WordLevel({w: i for i, w in enumerate(words)}, unk_token="[UNK]"))
+    real.pre_tokenizer = tokenizers.pre_tokenizers.WhitespaceSplit()
+    real.enable_truncation(max_length=8)
+    real.enable_padding(length=8, pad_id=1, pad_token="[PAD]")
+    data = real.to_str().encode("utf-8")
+
+    pin = write_pin(tmp_path, prompt_template="check {premise} claim {hypothesis}")
+    (tmp_path / "tokenizer.json").write_bytes(data)
+    content = json.loads(pin.read_text(encoding="utf-8"))
+    content["files"]["tokenizer.json"] = hashlib.sha256(data).hexdigest()
+    pin.write_text(json.dumps(content), encoding="utf-8")
+
+    session = Session()
+    HHEMOnnxScorer(tmp_path, 12, session, pin_path=pin).score(" ".join(["w"] * 40), "final")
+    rows = [f["input_ids"][0].tolist() for f in session.feeds]
+    assert len(rows) > 1
+    assert all(len(r) <= 12 and r[-2:] == [3, 4] and 1 not in r for r in rows)  # ends "claim final", no pads
 
 
 @pytest.mark.parametrize("name", ["model.onnx", "tokenizer.json"])
