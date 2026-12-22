@@ -1,4 +1,7 @@
-"""The demo page: only `create_demo_app` mounts it, the board is for admins and says what the live check says."""
+"""The demo page: only `create_demo_app` mounts it, the board is for admins and says what the live check says.
+
+The board and the reset are those of the sample company, under `/c/brackenfold/`.
+"""
 
 from __future__ import annotations
 
@@ -10,28 +13,61 @@ from uuid import UUID
 
 import httpx
 import pytest
+from fastapi import FastAPI
 
-from api.demo import PAGE_HEADERS, UI_DIR, DemoRefused, check_sample_only, create_demo_app, demo_settings
+from api.demo import PAGE_HEADERS, UI_DIR, DemoRefused, create_demo_app, demo_settings
 from api.main import create_app
 from core.authz import InMemoryAuthz
+from core.company_stack import company_settings
+from core.config import Settings
+from core.llm import StubLLM
 from core.services import Services
 from core.store import LockBusy, MemoryStore
-from core.types import DocumentRecord, RelTuple, document_object
+from core.tokens import mint
+from core.types import document_object
+from tests.company_fakes import MemoryCompanyBackend
 from tests.conftest import SAMPLE, SAMPLE_ALLOWED, make_settings
+
+SAM = "/c/brackenfold"
 
 Auth = Callable[[str], dict[str, str]]
 DocId = Callable[[str], UUID]
 
 
 @pytest.fixture
-async def demo(services: Services) -> AsyncIterator[httpx.AsyncClient]:
-    app = create_demo_app(services.settings, services)
-    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://127.0.0.1:8000") as c:
+def settings(tmp_path: Path) -> Settings:
+    return make_settings(companies_dir=str(tmp_path / "companies"))
+
+
+@pytest.fixture
+async def demo_app(settings: Settings) -> AsyncIterator[FastAPI]:
+    backend = MemoryCompanyBackend(settings)
+    app = create_demo_app(settings, backend, backend.llm)
+    await app.state.host.start()
+    yield app
+    await app.state.host.close()
+
+
+@pytest.fixture
+def services(demo_app: FastAPI) -> Services:
+    """The sample company's own services, which `auth` and `doc_id` then work on."""
+    found: Services = demo_app.state.host.served_app("brackenfold").state.services
+    return found
+
+
+@pytest.fixture
+def auth(services: Services) -> Auth:
+    return lambda user: {"Authorization": f"Bearer {mint(user, services.settings)}"}
+
+
+@pytest.fixture
+async def demo(demo_app: FastAPI) -> AsyncIterator[httpx.AsyncClient]:
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=demo_app), base_url="http://127.0.0.1:8000") as c:
         yield c
 
 
 async def board(demo: httpx.AsyncClient, auth: Auth) -> dict[str, Any]:
-    r = await demo.get("/demo/board", headers=auth("sam"))
+    r = await demo.get(f"{SAM}/board", headers=auth("sam"))
     assert r.status_code == 200, r.text
     body: dict[str, Any] = r.json()
     return body
@@ -93,7 +129,7 @@ async def test_the_board_says_who_can_open_what_and_why(
 async def test_board_and_reset_are_for_admins(services: Services, demo: httpx.AsyncClient, auth: Auth) -> None:
     store = services.store
     assert isinstance(store, MemoryStore)
-    for method, url in (("GET", "/demo/board"), ("POST", "/demo/reset")):
+    for method, url in (("GET", f"{SAM}/board"), ("POST", f"{SAM}/reset")):
         assert (await demo.request(method, url)).status_code == 401
         r = await demo.request(method, url, headers=auth("iris"))
         assert r.status_code == 403
@@ -108,14 +144,14 @@ async def test_revoke_then_reset_gives_the_original_board(
 ) -> None:
     original = await board(demo, auth)
     body = {"user_id": "farah", "document_id": str(doc_id("hr/salary-bands.md"))}
-    assert (await demo.post("/admin/acl/revoke", json=body, headers=auth("sam"))).status_code == 200
+    assert (await demo.post(f"{SAM}/admin/acl/revoke", json=body, headers=auth("sam"))).status_code == 200
 
     revoked = await board(demo, auth)
     assert revoked["revoked"] > 0
     assert via(revoked, "farah", "hr/salary-bands.md") is None
     assert allowed(revoked) == await batch_checked(services, revoked)
 
-    r = await demo.post("/demo/reset", headers=auth("sam"))
+    r = await demo.post(f"{SAM}/reset", headers=auth("sam"))
     assert r.status_code == 200
     assert r.json() == original
     assert await board(demo, auth) == original
@@ -129,7 +165,7 @@ async def test_remove_from_a_group_then_reset_gives_the_original_board(
 ) -> None:
     original = await board(demo, auth)
     body = {"user_id": "iris", "group": "interns"}
-    assert (await demo.post("/admin/groups/remove-member", json=body, headers=auth("sam"))).status_code == 200
+    assert (await demo.post(f"{SAM}/admin/groups/remove-member", json=body, headers=auth("sam"))).status_code == 200
 
     removed = await board(demo, auth)
     assert removed["revoked"] == 1
@@ -137,17 +173,17 @@ async def test_remove_from_a_group_then_reset_gives_the_original_board(
     assert next(p["groups"] for p in removed["people"] if p["id"] == "iris") == []
     assert allowed(removed) == await batch_checked(services, removed)
 
-    assert (await demo.post("/demo/reset", headers=auth("sam"))).json() == original
+    assert (await demo.post(f"{SAM}/reset", headers=auth("sam"))).json() == original
 
 
 async def test_reset_clears_nothing_while_a_sync_runs(
     services: Services, demo: httpx.AsyncClient, auth: Auth, doc_id: DocId
 ) -> None:
     body = {"user_id": "farah", "document_id": str(doc_id("hr/salary-bands.md"))}
-    await demo.post("/admin/acl/revoke", json=body, headers=auth("sam"))
+    await demo.post(f"{SAM}/admin/acl/revoke", json=body, headers=auth("sam"))
     before = await services.store.list_overrides()
     async with services.store.lock("sync:local"):
-        r = await demo.post("/demo/reset", headers=auth("sam"))
+        r = await demo.post(f"{SAM}/reset", headers=auth("sam"))
     assert r.status_code == 409
     assert await services.store.list_overrides() == before
 
@@ -157,16 +193,16 @@ async def test_a_sync_that_starts_after_the_clearing_makes_the_reset_incomplete(
 ) -> None:
     original = await board(demo, auth)
     salary = str(doc_id("hr/salary-bands.md"))
-    await demo.post("/admin/acl/revoke", json={"user_id": "farah", "document_id": salary}, headers=auth("sam"))
+    await demo.post(f"{SAM}/admin/acl/revoke", json={"user_id": "farah", "document_id": salary}, headers=auth("sam"))
 
     async def busy(*_: Any, **__: Any) -> Any:
         raise LockBusy("sync:local")
 
     with monkeypatch.context() as patched:
         patched.setattr(services.ingest, "sync", busy)
-        r = await demo.post("/demo/reset", headers=auth("sam"))
+        r = await demo.post(f"{SAM}/reset", headers=auth("sam"))
     assert r.status_code == 500  # not 409: the revocations are already cleared
-    r = await demo.post("/demo/reset", headers=auth("sam"))
+    r = await demo.post(f"{SAM}/reset", headers=auth("sam"))
     assert r.status_code == 200
     assert r.json() == original
 
@@ -176,7 +212,7 @@ async def test_an_incomplete_reset_is_an_error_and_can_be_run_again(
 ) -> None:
     original = await board(demo, auth)
     salary = str(doc_id("hr/salary-bands.md"))
-    await demo.post("/admin/acl/revoke", json={"user_id": "farah", "document_id": salary}, headers=auth("sam"))
+    await demo.post(f"{SAM}/admin/acl/revoke", json={"user_id": "farah", "document_id": salary}, headers=auth("sam"))
     write = services.authz.write
 
     async def failing(writes: Any = (), deletes: Any = ()) -> None:
@@ -186,17 +222,17 @@ async def test_an_incomplete_reset_is_an_error_and_can_be_run_again(
 
     with monkeypatch.context() as broken:
         broken.setattr(services.authz, "write", failing)
-        r = await demo.post("/demo/reset", headers=auth("sam"))
+        r = await demo.post(f"{SAM}/reset", headers=auth("sam"))
     assert r.status_code == 500
     assert via(await board(demo, auth), "farah", "hr/salary-bands.md") is None
 
-    assert (await demo.post("/demo/reset", headers=auth("sam"))).json() == original
+    assert (await demo.post(f"{SAM}/reset", headers=auth("sam"))).json() == original
 
 
 async def test_authz_outage_is_a_503(services: Services, demo: httpx.AsyncClient, auth: Auth) -> None:
     assert isinstance(services.authz, InMemoryAuthz)
     services.authz.fail = True
-    for method, url in (("GET", "/demo/board"), ("POST", "/demo/reset")):
+    for method, url in (("GET", f"{SAM}/board"), ("POST", f"{SAM}/reset")):
         r = await demo.request(method, url, headers=auth("sam"))
         assert r.status_code == 503
         assert "handbook" not in r.text
@@ -206,24 +242,35 @@ async def test_authz_outage_is_a_503(services: Services, demo: httpx.AsyncClient
 async def test_foreign_hosts_are_rejected(demo: httpx.AsyncClient, host: str) -> None:
     for r in (
         await demo.get("/demo", headers={"Host": host}),
-        await demo.post("/dev/token", json={"user_id": "sam"}, headers={"Host": host}),
+        await demo.get("/companies", headers={"Host": host}),
+        await demo.delete("/companies/brackenfold/data", headers={"Host": host}),
+        await demo.post(f"{SAM}/dev/token", json={"user_id": "sam"}, headers={"Host": host}),
     ):
         assert r.status_code == 400
         assert "access_token" not in r.text
         assert r.headers["cache-control"] == "no-store"
+    assert (await demo.get(f"{SAM}/healthz")).status_code == 200  # nothing was deleted
 
 
 async def test_local_hosts_are_accepted(demo: httpx.AsyncClient) -> None:
     for host in ("127.0.0.1:8123", "localhost:8000"):
-        r = await demo.post("/dev/token", json={"user_id": "sam"}, headers={"Host": host})
+        r = await demo.post(f"{SAM}/dev/token", json={"user_id": "sam"}, headers={"Host": host})
         assert r.status_code == 200
 
 
 async def test_the_plain_app_has_no_demo_routes(client: httpx.AsyncClient, services: Services, auth: Auth) -> None:
-    for url in ("/", "/demo", "/demo/app.js", "/demo/style.css", "/demo/board"):
+    urls = ("/", "/demo", "/demo/app.js", "/demo/style.css", "/demo/board", "/companies", f"{SAM}/board")
+    for url in urls:
         assert (await client.get(url, headers=auth("sam"))).status_code == 404
-    assert (await client.post("/demo/reset", headers=auth("sam"))).status_code == 404
-    assert not [p for p in create_app(services=services).openapi()["paths"] if p.startswith("/demo")]
+    for url in ("/demo/reset", f"{SAM}/reset", "/companies/brackenfold/load"):
+        assert (await client.post(url, headers=auth("sam"))).status_code == 404
+    paths = create_app(services=services).openapi()["paths"]
+    assert not [p for p in paths if p.startswith(("/demo", "/companies", "/c/"))]
+
+
+async def test_the_old_board_and_reset_paths_are_gone(demo: httpx.AsyncClient, auth: Auth) -> None:
+    assert (await demo.get("/demo/board", headers=auth("sam"))).status_code == 404
+    assert (await demo.post("/demo/reset", headers=auth("sam"))).status_code == 404
 
 
 async def test_root_redirects_to_the_page(demo: httpx.AsyncClient) -> None:
@@ -265,12 +312,12 @@ def test_assets_use_no_unsafe_dom_and_nothing_external() -> None:
     assert all(re.search(r"\ssrc\s*=", tag) for tag in scripts)
 
 
-# ---------------------------------------------------------------- settings and the sample guard
+# ---------------------------------------------------------------- settings
 @pytest.fixture
 def clean_env(monkeypatch: pytest.MonkeyPatch) -> pytest.MonkeyPatch:
     for key in ("APP_ENV", "AUTH_DEV_SIGNING_KEY", "INGEST_MODE", "LOCAL_SOURCE_ROOT", "LLM_PROVIDER"):
         monkeypatch.delenv(key, raising=False)
-    for key in ("LLM_BASE_URL", "LLM_MODEL", "LLM_ALLOW_REMOTE"):
+    for key in ("LLM_BASE_URL", "LLM_MODEL", "LLM_ALLOW_REMOTE", "OPENFGA_STORE_ID", "OPENFGA_AUTHORIZATION_MODEL_ID"):
         monkeypatch.delenv(key, raising=False)
     return monkeypatch
 
@@ -313,20 +360,17 @@ def test_demo_refuses_a_remote_openai_compatible_model(clean_env: pytest.MonkeyP
 
 @pytest.mark.parametrize("override", [{"app_env": "test"}, {"local_source_root": "elsewhere"}])
 def test_the_demo_app_needs_dev_and_the_sample(override: dict[str, object]) -> None:
+    settings = make_settings(**override)
     with pytest.raises(DemoRefused):
-        create_demo_app(make_settings(**override))
+        create_demo_app(settings, MemoryCompanyBackend(settings), StubLLM())
 
 
-@pytest.mark.parametrize("source", ["local", "drive"])
-async def test_other_documents_in_the_store_are_refused(services: Services, source: str) -> None:
-    await check_sample_only(services)
-    other = DocumentRecord(UUID(int=7), source, "private.md", "Private", "text/markdown", "x", "y")
-    await services.store.replace_document(other, [])
-    await services.authz.write(writes=[RelTuple("user:sam", "viewer", document_object(other.id))])
-    with pytest.raises(DemoRefused, match="1 active document"):
-        await check_sample_only(services)
-
-    app = create_demo_app(services.settings, services)
-    with pytest.raises(DemoRefused):
-        async with app.router.lifespan_context(app):
-            pass
+def test_no_company_uses_the_applications_store_or_database(clean_env: pytest.MonkeyPatch) -> None:
+    """The demo shows every title and clears revocations, so it must never reach what `nkrag sync` stored."""
+    clean_env.setenv("OPENFGA_STORE_ID", "the-applications-store")
+    clean_env.setenv("OPENFGA_AUTHORIZATION_MODEL_ID", "the-applications-model")
+    settings = demo_settings(env_file=None)
+    assert (settings.openfga_store_id, settings.openfga_authorization_model_id) == (None, None)
+    own = company_settings(settings, "brackenfold", SAMPLE, store_id="own", model_id="model")
+    assert own.database_url != settings.database_url
+    assert own.openfga_store_id == "own"

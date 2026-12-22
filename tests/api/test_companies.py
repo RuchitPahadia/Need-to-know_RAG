@@ -1,0 +1,552 @@
+"""The companies of the demo, on the in-memory backend: isolation, the check, loading, reset and delete."""
+
+from __future__ import annotations
+
+import asyncio
+import shutil
+from collections.abc import AsyncIterator
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+from uuid import uuid4
+
+import httpx
+import pytest
+from fastapi import FastAPI
+
+from api import companies as api_companies
+from api.demo import create_demo_app
+from core.company_stack import OpenCompany
+from core.config import Settings
+from tests.company_fakes import MemoryCompanyBackend
+from tests.conftest import CANARIES, SAMPLE_ALLOWED, make_settings
+
+SAMPLE = "brackenfold"
+THEATRE = "it-theatre"
+SECRET = "postgresql://admin:hunter2@db.internal/x C:/Users/someone/secret"
+
+# A second company of another shape. `sam` is in both, and is an admin only in the sample.
+ACL = """
+users: [tom, sam, nora]
+admins: [nora]
+groups:
+  crew: ["user:tom"]
+documents:
+  welcome.md: { viewers: ["user:*"] }
+  rigging.md: { viewers: ["group:crew"] }
+  pay.md: { viewers: ["user:nora"] }
+"""
+DOCUMENTS = {
+    "welcome.md": "# Stage Door\nThe stage door opens at noon.",
+    "rigging.md": "# Rigging Notes\nThe fly tower code is MST-RIG-1A2B.",
+    "pay.md": "# Company Pay\nThe director is paid MST-PAY-3C4D.",
+    "draft.md": "# Studio Closure\nThe studio closes in May, MST-DRF-5E6F.",
+}
+ORACLE = {
+    "tom": {"welcome.md", "rigging.md"},
+    "sam": {"welcome.md"},
+    "nora": {"welcome.md", "pay.md"},
+}
+THEATRE_CANARIES = [
+    "MST-RIG-1A2B",
+    "MST-PAY-3C4D",
+    "MST-DRF-5E6F",
+    "Stage Door",
+    "Rigging Notes",
+    "Company Pay",
+    "Studio Closure",
+]
+SAMPLE_STRINGS = [s for strings in CANARIES.values() for s in strings] + ["Employee Handbook"]
+
+
+def write_theatre(directory: Path, name: str = THEATRE) -> Path:
+    root = directory / name
+    (root / "docs").mkdir(parents=True)
+    (root / "acl.yaml").write_text(ACL, encoding="utf-8")
+    for path, text in DOCUMENTS.items():
+        (root / "docs" / path).write_text(text, encoding="utf-8")
+    return root
+
+
+# ---------------------------------------------------------------- helpers, also used by the integration test
+async def item(client: httpx.AsyncClient, slug: str) -> dict[str, Any]:
+    r = await client.get("/companies")
+    assert r.status_code == 200, r.text
+    found: dict[str, Any] = next(c for c in r.json()["companies"] if c["slug"] == slug)
+    return found
+
+
+async def check(client: httpx.AsyncClient, slug: str) -> dict[str, Any]:
+    r = await client.get(f"/companies/{slug}/check")
+    assert r.status_code == 200, r.text
+    body: dict[str, Any] = r.json()
+    return body
+
+
+async def settled(client: httpx.AsyncClient, slug: str) -> dict[str, Any]:
+    async with asyncio.timeout(60):
+        while (found := await item(client, slug))["state"] == "loading":  # noqa: ASYNC110 (over HTTP, no event)
+            await asyncio.sleep(0.02)
+    return found
+
+
+async def start_load(client: httpx.AsyncClient, slug: str) -> httpx.Response:
+    fingerprint = (await check(client, slug))["fingerprint"]
+    return await client.post(f"/companies/{slug}/load", json={"fingerprint": fingerprint})
+
+
+async def load(client: httpx.AsyncClient, slug: str) -> dict[str, Any]:
+    r = await start_load(client, slug)
+    assert r.status_code == 202, r.text
+    assert r.json()["state"] == "loading"
+    return await settled(client, slug)
+
+
+async def bearer(client: httpx.AsyncClient, slug: str, user: str) -> dict[str, str]:
+    r = await client.post(f"/c/{slug}/dev/token", json={"user_id": user})
+    assert r.status_code == 200, r.text
+    return {"Authorization": f"Bearer {r.json()['access_token']}"}
+
+
+async def board(client: httpx.AsyncClient, slug: str, admin: str) -> dict[str, Any]:
+    r = await client.get(f"/c/{slug}/board", headers=await bearer(client, slug, admin))
+    assert r.status_code == 200, r.text
+    body: dict[str, Any] = r.json()
+    return body
+
+
+def allowed(view: dict[str, Any]) -> dict[str, set[str]]:
+    """Of a board or a check: who opens which paths."""
+    paths = {d["id"]: d["path"] for d in view["documents"]}
+    out: dict[str, set[str]] = {p["id"]: set() for p in view["people"]}
+    for a in view["access"]:
+        out[a["user_id"]].add(paths[a["document_id"]])
+    return out
+
+
+def doc_of(view: dict[str, Any], path: str) -> str:
+    found: str = next(d["id"] for d in view["documents"] if d["path"] == path)
+    return found
+
+
+@dataclass(frozen=True)
+class Side:
+    slug: str
+    admin: str
+    strings: list[str]  # canaries and titles of this company only
+    questions: list[str]  # bait for the other company: what this one's documents say
+
+
+async def assert_isolated(client: httpx.AsyncClient, one: Side, other: Side) -> None:
+    """Both companies open. For every person, both ways: nothing of one can be reached from the other."""
+    boards = {s.slug: await board(client, s.slug, s.admin) for s in (one, other)}
+    for here, there in ((one, other), (other, one)):
+        mine, theirs = boards[here.slug], boards[there.slug]
+        foreign = there.strings + [d["id"] for d in theirs["documents"]]
+        their_ids = {d["id"] for d in theirs["documents"]}
+        my_ids = {d["id"] for d in mine["documents"]}
+        assert their_ids
+        assert not their_ids & my_ids
+
+        def clean(r: httpx.Response, foreign: list[str] = foreign) -> None:
+            leaked = [s for s in foreign if s in r.text]
+            assert not leaked, (r.request.url, leaked)
+
+        for person in mine["people"]:
+            token = await bearer(client, here.slug, person["id"])
+            a_document = next(iter(their_ids))
+            for method, url, body in (
+                ("POST", "query", {"question": there.questions[0]}),
+                ("GET", f"documents/{a_document}", None),
+                ("GET", "board", None),
+                ("POST", "reset", None),
+                ("POST", "admin/acl/revoke", {"user_id": person["id"], "document_id": a_document}),
+                ("POST", "admin/groups/remove-member", {"user_id": person["id"], "group": "crew"}),
+                ("POST", "admin/sync", None),
+            ):
+                r = await client.request(method, f"/c/{there.slug}/{url}", json=body, headers=token)
+                assert r.status_code == (404 if url == "admin/sync" else 401), (url, r.text)
+                clean(r, there.strings)
+
+            for question in there.questions:
+                r = await client.post(f"/c/{here.slug}/query", json={"question": question, "k": 20}, headers=token)
+                assert r.status_code == 200, r.text
+                clean(r)
+                assert {c["document_id"] for c in r.json()["citations"]} <= my_ids
+
+            missing = await client.get(f"/c/{here.slug}/documents/{uuid4()}", headers=token)
+            for doc_id in their_ids:
+                r = await client.get(f"/c/{here.slug}/documents/{doc_id}", headers=token)
+                assert (r.status_code, r.json()) == (404, missing.json())
+
+            r = await client.get(f"/c/{here.slug}/board", headers=token)
+            assert r.status_code == (200 if person["admin"] else 403)
+            clean(r)
+
+        admin = await bearer(client, here.slug, here.admin)
+        for doc_id in their_ids:
+            r = await client.post(
+                f"/c/{here.slug}/admin/acl/revoke", json={"user_id": here.admin, "document_id": doc_id}, headers=admin
+            )
+            assert r.status_code == 404, r.text
+            clean(r)
+        clean(await client.get(f"/companies/{here.slug}/check"))
+    assert {s.slug: await board(client, s.slug, s.admin) for s in (one, other)} == boards
+
+
+SIDES = (
+    Side(SAMPLE, "sam", SAMPLE_STRINGS, ["What are the salary bands for a Senior Engineer?", "What is Kestrel?"]),
+    Side(THEATRE, "nora", THEATRE_CANARIES, list(DOCUMENTS.values())),
+)
+
+
+# ---------------------------------------------------------------- fixtures
+@dataclass
+class Demo:
+    app: FastAPI
+    client: httpx.AsyncClient
+    backend: MemoryCompanyBackend
+    folder: Path  # the theatre's
+
+    def gate_open(self, monkeypatch: pytest.MonkeyPatch) -> tuple[asyncio.Event, asyncio.Event]:
+        """Hold the next `backend.open` until the second event is set; the first says it has started."""
+        entered, release = asyncio.Event(), asyncio.Event()
+        real = self.backend.open
+
+        async def held(slug: str, root: Path) -> OpenCompany:
+            entered.set()
+            await release.wait()
+            return await real(slug, root)
+
+        monkeypatch.setattr(self.backend, "open", held)
+        return entered, release
+
+
+@pytest.fixture
+def settings(tmp_path: Path) -> Settings:
+    return make_settings(companies_dir=str(tmp_path / "companies"))
+
+
+@pytest.fixture
+async def demo(settings: Settings, tmp_path: Path) -> AsyncIterator[Demo]:
+    folder = write_theatre(tmp_path / "companies")
+    backend = MemoryCompanyBackend(settings)
+    app = create_demo_app(settings, backend, backend.llm)
+    await app.state.host.start()
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://127.0.0.1:8000") as client:
+        yield Demo(app, client, backend, folder)
+    await app.state.host.close()
+
+
+async def revoke(demo: Demo, user: str, path: str) -> None:
+    admin = await bearer(demo.client, THEATRE, "nora")
+    doc_id = doc_of(await board(demo.client, THEATRE, "nora"), path)
+    r = await demo.client.post(
+        f"/c/{THEATRE}/admin/acl/revoke", json={"user_id": user, "document_id": doc_id}, headers=admin
+    )
+    assert r.status_code == 200, r.text
+
+
+async def reset(demo: Demo) -> httpx.Response:
+    return await demo.client.post(f"/c/{THEATRE}/reset", headers=await bearer(demo.client, THEATRE, "nora"))
+
+
+# ---------------------------------------------------------------- listing and check
+async def test_the_list_has_the_sample_first_and_says_what_is_open(demo: Demo) -> None:
+    r = await demo.client.get("/companies")
+    body = r.json()
+    assert (body["provider"], body["model"]) == ("stub", None)
+    sample, theatre = body["companies"]
+    assert set(sample) == set(api_companies.Item.model_fields)
+    assert (sample["slug"], sample["state"], sample["folder"], sample["stored"]) == (SAMPLE, "open", True, True)
+    assert sample["admin"] == "sam"
+    assert theatre == {
+        "slug": THEATRE,
+        "name": THEATRE,
+        "state": "closed",
+        "folder": True,
+        "stored": False,
+        "admin": None,
+        "progress": None,
+        "error": None,
+        "unread": [],
+        "questions": [],
+    }
+
+
+async def test_a_folder_that_takes_the_samples_name_does_not_take_its_state(demo: Demo) -> None:
+    write_theatre(demo.folder.parent, "Brackenfold")
+    found = [c for c in (await demo.client.get("/companies")).json()["companies"] if c["slug"] == SAMPLE]
+    assert [(c["state"], c["stored"], c["admin"]) for c in found] == [("open", True, "sam"), ("closed", False, None)]
+    assert found[0]["error"] is None
+    assert "rename this folder" in found[1]["error"]
+
+
+async def test_stored_data_without_a_folder_can_only_be_deleted(demo: Demo) -> None:
+    await load(demo.client, THEATRE)
+    await demo.app.state.host.close()
+    shutil.rmtree(demo.folder)
+    gone = await item(demo.client, THEATRE)
+    assert (gone["folder"], gone["stored"], gone["state"], gone["name"]) == (False, True, "closed", THEATRE)
+    assert (await demo.client.get(f"/companies/{THEATRE}/check")).status_code == 404
+    r = await demo.client.post(f"/companies/{THEATRE}/load", json={"fingerprint": "x"})
+    assert r.status_code == 404
+    r = await demo.client.delete(f"/companies/{THEATRE}/data")
+    assert r.status_code == 200, r.text
+    assert (r.json()["folder"], r.json()["stored"]) == (False, False)
+    assert THEATRE not in demo.backend.data
+
+
+async def test_the_check_is_what_opens(demo: Demo) -> None:
+    checked = await check(demo.client, THEATRE)
+    assert (checked["can_load"], checked["changes"]) == (True, None)
+    assert allowed(checked) == ORACLE
+    assert checked["everyone"] == [doc_of(checked, "welcome.md")]
+    assert checked["nobody"] == [doc_of(checked, "draft.md")]
+    assert THEATRE not in demo.backend.data  # looking stores nothing
+
+    assert (await load(demo.client, THEATRE))["state"] == "open"
+    assert allowed(await board(demo.client, THEATRE, "nora")) == ORACLE
+    assert allowed(await check(demo.client, SAMPLE)) == SAMPLE_ALLOWED
+
+
+# ---------------------------------------------------------------- isolation
+async def test_two_open_companies_share_nothing(demo: Demo) -> None:
+    await load(demo.client, THEATRE)
+    await assert_isolated(demo.client, *SIDES)
+    r = await demo.client.get(f"/c/{THEATRE}/board", headers=await bearer(demo.client, THEATRE, "sam"))
+    assert r.status_code == 403  # an admin of the sample is not one here
+
+
+@pytest.mark.parametrize("path", ["admin/sync", "admin/sync/"])
+async def test_no_company_can_be_synced_over_http(demo: Demo, path: str) -> None:
+    r = await demo.client.post(f"/c/{SAMPLE}/{path}", headers=await bearer(demo.client, SAMPLE, "sam"))
+    assert r.status_code == 404
+
+
+async def test_a_company_that_is_not_open_is_not_found(demo: Demo) -> None:
+    for url in (f"/c/{THEATRE}/dev/token", f"/c/{THEATRE}/query", "/c/nowhere/query", "/c//query"):
+        r = await demo.client.post(url, json={"user_id": "sam"})
+        assert (r.status_code, r.json()) == (404, {"detail": api_companies.NOT_OPEN})
+
+
+# ---------------------------------------------------------------- loading
+async def test_load_needs_a_known_company_a_fitting_folder_and_the_checked_fingerprint(demo: Demo) -> None:
+    client = demo.client
+    assert (await client.post("/companies/nowhere/load", json={"fingerprint": "x"})).status_code == 404
+    assert (await client.get("/companies/nowhere/check")).status_code == 404
+
+    r = await client.post(f"/companies/{THEATRE}/load", json={"fingerprint": "x"})
+    assert (r.status_code, r.json()) == (409, {"detail": api_companies.CHANGED})
+
+    r = await client.post(f"/companies/{THEATRE}/load", json={"surprise": SECRET})
+    assert (r.status_code, r.json()) == (422, {"detail": "The request is not valid."})
+
+    (demo.folder / "acl.yaml").write_text(ACL.replace("admins: [nora]", "admins: []"), encoding="utf-8")
+    r = await client.post(f"/companies/{THEATRE}/load", json={"fingerprint": "x"})
+    assert r.status_code == 422
+    assert "no admin" in r.json()["detail"]
+    assert THEATRE not in demo.backend.data
+
+
+async def test_an_edit_after_the_check_changes_nothing(demo: Demo) -> None:
+    fingerprint = (await check(demo.client, THEATRE))["fingerprint"]
+    (demo.folder / "docs" / "pay.md").write_text("# Company Pay\nEdited.", encoding="utf-8")
+    r = await demo.client.post(f"/companies/{THEATRE}/load", json={"fingerprint": fingerprint})
+    assert r.status_code == 409
+    assert THEATRE not in demo.backend.data
+
+
+async def test_two_loads_at_once_are_one(demo: Demo, monkeypatch: pytest.MonkeyPatch) -> None:
+    entered, release = demo.gate_open(monkeypatch)
+    body = {"fingerprint": (await check(demo.client, THEATRE))["fingerprint"]}
+    url = f"/companies/{THEATRE}/load"
+    answers = await asyncio.gather(demo.client.post(url, json=body), demo.client.post(url, json=body))
+    assert sorted(r.status_code for r in answers) == [202, 409]
+    await entered.wait()
+    loading = await item(demo.client, THEATRE)
+    assert (loading["state"], loading["progress"]) == ("loading", {"done": 0, "total": 4})
+    assert (await demo.client.delete(f"/companies/{THEATRE}/data")).status_code == 409
+    assert (await demo.client.post(f"/c/{THEATRE}/dev/token", json={"user_id": "nora"})).status_code == 404
+    release.set()
+    done = await settled(demo.client, THEATRE)
+    assert (done["state"], done["progress"], done["error"]) == ("open", None, None)
+    assert demo.backend.open_slugs.count(THEATRE) == 1
+
+
+async def test_an_edit_in_the_middle_of_a_first_load_leaves_the_company_closed(
+    demo: Demo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    entered, release = demo.gate_open(monkeypatch)
+    assert (await start_load(demo.client, THEATRE)).status_code == 202
+    await entered.wait()
+    (demo.folder / "docs" / "rigging.md").write_text("# Rigging Notes\nEdited.", encoding="utf-8")
+    release.set()
+    failed = await settled(demo.client, THEATRE)
+    assert (failed["state"], failed["error"]) == ("closed", api_companies.CHANGED_WHILE_LOADING)
+    assert (failed["stored"], failed["admin"]) == (True, None)
+    assert demo.backend.open_slugs == [SAMPLE]
+    assert (await demo.client.post(f"/c/{THEATRE}/dev/token", json={"user_id": "nora"})).status_code == 404
+
+    again = await load(demo.client, THEATRE)
+    assert (again["state"], again["error"]) == ("open", None)
+
+
+async def test_a_reload_that_fails_stays_open_and_reset_asks_for_a_new_check(
+    demo: Demo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await load(demo.client, THEATRE)
+    services = demo.app.state.host.served_app(THEATRE).state.services
+
+    async def broken(*_: Any, **__: Any) -> Any:
+        raise RuntimeError(SECRET)
+
+    with monkeypatch.context() as patched:
+        patched.setattr(services.ingest, "sync", broken)
+        after = await load(demo.client, THEATRE)
+    assert (after["state"], after["error"], after["admin"]) == ("open", api_companies.LOAD_FAILED, "nora")
+    assert allowed(await board(demo.client, THEATRE, "nora")) == ORACLE
+    r = await reset(demo)
+    assert r.status_code == 409
+    assert "check for changes" in r.json()["detail"]
+
+    assert (await load(demo.client, THEATRE))["error"] is None
+    assert (await reset(demo)).status_code == 200
+
+
+async def test_an_error_never_says_what_the_backend_said(demo: Demo, monkeypatch: pytest.MonkeyPatch) -> None:
+    async def broken(*_: Any) -> Any:
+        raise OSError(SECRET)
+
+    with monkeypatch.context() as patched:
+        patched.setattr(demo.backend, "open", broken)
+        failed = await load(demo.client, THEATRE)
+    assert (failed["state"], failed["error"]) == ("closed", api_companies.LOAD_FAILED)
+
+    with monkeypatch.context() as patched:
+        patched.setattr(demo.backend, "stored_slugs", broken)
+        r = await demo.client.get("/companies")
+        assert (r.status_code, r.json()) == (503, {"detail": api_companies.UNAVAILABLE})
+
+
+async def test_a_document_that_cannot_be_read_is_listed_and_the_rest_opens(demo: Demo) -> None:
+    (demo.folder / "docs" / "broken.pdf").write_bytes(b"not a pdf")
+    opened = await load(demo.client, THEATRE)
+    assert (opened["state"], opened["error"]) == ("open", None)
+    assert [u["path"] for u in opened["unread"]] == ["broken.pdf"]
+    assert allowed(await board(demo.client, THEATRE, "nora")) == ORACLE
+    assert (await reset(demo)).status_code == 200
+
+
+async def test_loading_an_open_company_applies_the_changes_and_keeps_revocations(demo: Demo) -> None:
+    await load(demo.client, THEATRE)
+    await revoke(demo, "nora", "pay.md")
+    (demo.folder / "docs" / "new.md").write_text("# Cue Sheet\nThirty cues.", encoding="utf-8")
+    checked = await check(demo.client, THEATRE)
+    assert checked["changes"]["documents_added"] == ["Cue Sheet"]
+    assert checked["changes"]["gained"] == []  # the key taken away does not come back
+    assert checked["changes"]["lost"] == []
+
+    assert (await load(demo.client, THEATRE))["state"] == "open"
+    after = await board(demo.client, THEATRE, "nora")
+    assert allowed(after)["nora"] == {"welcome.md"}
+    assert "new.md" in {d["path"] for d in after["documents"]}
+
+
+@pytest.mark.parametrize("edit", ["docs/rigging.md", "acl.yaml"])
+async def test_an_edit_after_opening_makes_reset_change_nothing(demo: Demo, edit: str) -> None:
+    await load(demo.client, THEATRE)
+    await revoke(demo, "nora", "pay.md")
+    before = await board(demo.client, THEATRE, "nora")
+    overrides = await demo.backend.data[THEATRE].store.list_overrides()
+    assert overrides
+
+    path = demo.folder / edit
+    text = path.read_text(encoding="utf-8")
+    widened = text.replace('["user:nora"]', '["user:nora", "user:tom"]') if edit == "acl.yaml" else text + "More.\n"
+    path.write_text(widened, encoding="utf-8")
+    r = await reset(demo)
+    assert r.status_code == 409, r.text
+    assert await demo.backend.data[THEATRE].store.list_overrides() == overrides
+    assert await board(demo.client, THEATRE, "nora") == before
+
+    if edit == "acl.yaml":
+        path.write_text("users: [", encoding="utf-8")
+    else:
+        path.unlink()
+    assert (await reset(demo)).status_code in (409, 422)
+    assert await board(demo.client, THEATRE, "nora") == before
+
+
+async def test_a_revocation_holds_after_reopening_on_an_empty_authz_store(demo: Demo) -> None:
+    await load(demo.client, THEATRE)
+    await revoke(demo, "nora", "pay.md")
+    revoked = await board(demo.client, THEATRE, "nora")
+    await demo.app.state.host.close()
+    demo.backend.forget_authz(THEATRE)
+
+    assert (await item(demo.client, THEATRE))["state"] == "closed"
+    await load(demo.client, THEATRE)
+    after = await board(demo.client, THEATRE, "nora")
+    assert allowed(after) == allowed(revoked) == {**ORACLE, "nora": {"welcome.md"}}
+
+
+async def test_stopping_cancels_a_running_load_and_closes_what_it_opened(
+    demo: Demo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    syncing = asyncio.Event()
+    real = demo.backend.open
+
+    async def slow(slug: str, root: Path) -> OpenCompany:
+        opened = await real(slug, root)
+
+        async def never(*_: Any, **__: Any) -> Any:
+            syncing.set()
+            await asyncio.Event().wait()
+
+        monkeypatch.setattr(opened.services.ingest, "sync", never)
+        return opened
+
+    monkeypatch.setattr(demo.backend, "open", slow)
+    assert (await start_load(demo.client, THEATRE)).status_code == 202
+    await syncing.wait()
+    async with demo.app.router.lifespan_context(demo.app):
+        pass
+    assert demo.backend.open_slugs == []
+    assert (await item(demo.client, THEATRE))["state"] == "closed"
+
+
+# ---------------------------------------------------------------- delete
+async def test_delete_removes_one_company_and_old_tokens_stop_working(demo: Demo) -> None:
+    await load(demo.client, THEATRE)
+    old = await bearer(demo.client, THEATRE, "nora")
+    r = await demo.client.delete(f"/companies/{THEATRE}/data")
+    assert r.status_code == 200, r.text
+    assert (r.json()["state"], r.json()["stored"], r.json()["admin"]) == ("closed", False, None)
+    assert THEATRE not in demo.backend.data
+    assert demo.backend.open_slugs == [SAMPLE]
+    assert (demo.folder / "acl.yaml").is_file()
+    assert (await demo.client.get(f"/c/{THEATRE}/board", headers=old)).status_code == 404
+    assert allowed(await board(demo.client, SAMPLE, "sam")) == SAMPLE_ALLOWED
+
+    await load(demo.client, THEATRE)
+    assert (await demo.client.get(f"/c/{THEATRE}/board", headers=old)).status_code == 401
+
+
+async def test_a_failed_delete_leaves_the_company_closed_and_can_be_run_again(demo: Demo) -> None:
+    await load(demo.client, THEATRE)
+    demo.backend.fail_delete = True
+    r = await demo.client.delete(f"/companies/{THEATRE}/data")
+    assert (r.status_code, r.json()) == (500, {"detail": api_companies.DELETE_FAILED})
+    left = await item(demo.client, THEATRE)
+    assert (left["state"], left["stored"]) == ("closed", True)
+    assert (await demo.client.post(f"/c/{THEATRE}/dev/token", json={"user_id": "nora"})).status_code == 404
+
+    demo.backend.fail_delete = False
+    assert (await demo.client.delete(f"/companies/{THEATRE}/data")).status_code == 200
+    assert THEATRE not in demo.backend.data
+
+
+@pytest.mark.parametrize("slug", ["nowhere", "No%20Such", "..."])
+async def test_delete_of_an_unknown_company_is_not_found(demo: Demo, slug: str) -> None:
+    assert (await demo.client.delete(f"/companies/{slug}/data")).status_code == 404
