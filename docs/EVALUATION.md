@@ -116,6 +116,7 @@ answers once; reports carry no answer text.
 
 **Citations (M15).** A sent chunk is *relevant* when its text, as sent (cut to the per-chunk limit), contains all
 `key_facts` (lenient containment, no hedging rule). Each answer is cited, uncited, refused, invalid output or truncated.
+As in the answer path, `[S#]` markers in the text count as citations when no structured citation is a sent handle.
 Precision = relevant cited / cited, and recall = relevant cited / relevant sent, both pooled over **cited** answers only;
 a handle that was never issued stays in the precision denominator. Reported separately: the fraction of questions where
 at least one relevant chunk was sent (the retrieval cap), the rate of each other category, and the hallucinated-handle
