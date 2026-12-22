@@ -574,3 +574,162 @@ async def test_a_failed_delete_leaves_the_company_closed_and_can_be_run_again(de
 @pytest.mark.parametrize("slug", ["nowhere", "No%20Such", "..."])
 async def test_delete_of_an_unknown_company_is_not_found(demo: Demo, slug: str) -> None:
     assert (await demo.client.delete(f"/companies/{slug}/data")).status_code == 404
+
+
+# ---------------------------------------------------------------- what may no longer be served
+async def answers(demo: Demo, user: str, secret: str) -> bool:
+    r = await demo.client.post(
+        f"/c/{THEATRE}/query",
+        json={"question": "director paid", "k": 20},
+        headers=await bearer(demo.client, THEATRE, user),
+    )
+    assert r.status_code == 200, r.text
+    return secret in r.text
+
+
+UNREADABLE = {"not-utf8": b"\xff\xfe redacted", "oversized": b"redacted " * 1000}
+WIDER = ACL.replace('crew: ["user:tom"]', 'crew: ["user:tom", "user:sam"]').replace(
+    'pay.md: { viewers: ["user:nora"] }', 'pay.md: { viewers: ["user:nora", "group:crew"] }'
+)
+
+
+@pytest.fixture
+def small(settings: Settings) -> None:
+    settings.max_document_bytes = 4096
+
+
+@pytest.mark.usefixtures("small")
+@pytest.mark.parametrize("bad", UNREADABLE)
+@pytest.mark.parametrize("fails", [False, True], ids=["loads", "fails-too"])
+async def test_a_document_that_became_unreadable_is_no_longer_served(
+    demo: Demo, monkeypatch: pytest.MonkeyPatch, bad: str, fails: bool
+) -> None:
+    await load(demo.client, THEATRE)
+    assert await answers(demo, "nora", "MST-PAY-3C4D")
+    (demo.folder / "docs" / "pay.md").write_bytes(UNREADABLE[bad])
+    (demo.folder / "acl.yaml").write_text(WIDER, encoding="utf-8")
+    checked = await check(demo.client, THEATRE)
+    assert any("pay.md" in w and "will not be loaded" in w for w in checked["warnings"])
+    assert "pay.md" not in {d["path"] for d in checked["documents"]}
+    assert checked["changes"]["documents_removed"] == ["Company Pay"]
+
+    services = demo.app.state.host.served_app(THEATRE).state.services
+
+    async def broken(*_: Any, **__: Any) -> Any:
+        raise RuntimeError(SECRET)
+
+    if fails:
+        monkeypatch.setattr(services.ingest, "sync", broken)
+    after = await load(demo.client, THEATRE)
+    assert (after["state"], after["error"] is None) == ("open", not fails)
+    for user in ("tom", "sam", "nora"):
+        assert not await answers(demo, user, "MST-PAY-3C4D"), user
+    if not fails:
+        assert [u["path"] for u in after["unread"]] == ["pay.md"]
+        assert allowed(await board(demo.client, THEATRE, "nora")) == allowed(checked)
+        again = (await check(demo.client, THEATRE))["changes"]
+        assert not any(again.values()), again
+
+
+@pytest.mark.usefixtures("small")
+@pytest.mark.parametrize("bad", UNREADABLE)
+@pytest.mark.parametrize("closed", [False, True], ids=["open", "closed"])
+async def test_another_folder_of_the_same_slug_inherits_no_text(demo: Demo, bad: str, closed: bool) -> None:
+    await load(demo.client, THEATRE)
+    if closed:
+        await demo.app.state.host.close()
+    shutil.rmtree(demo.folder)
+    other = write_theatre(demo.folder.parent, "it theatre")
+    (other / "docs" / "pay.md").write_bytes(UNREADABLE[bad])
+    (other / "company.yaml").write_text("name: Firm B\n", encoding="utf-8")
+
+    listed = await item(demo.client, THEATRE)
+    assert (listed["name"], listed["state"], listed["admin"]) == ("Firm B", "closed", None)
+    assert (await demo.client.post(f"/c/{THEATRE}/dev/token", json={"user_id": "nora"})).status_code == 404
+    assert (await load(demo.client, THEATRE))["state"] == "open"
+    assert not await answers(demo, "nora", "MST-PAY-3C4D")
+
+
+async def test_a_company_whose_folder_is_gone_is_no_longer_served(demo: Demo) -> None:
+    await load(demo.client, THEATRE)
+    headers = await bearer(demo.client, THEATRE, "nora")
+    shutil.rmtree(demo.folder)
+    gone = await item(demo.client, THEATRE)
+    assert (gone["state"], gone["folder"], gone["stored"]) == ("closed", False, True)
+    assert (await demo.client.get(f"/c/{THEATRE}/board", headers=headers)).status_code == 404
+    assert THEATRE not in demo.backend.open_slugs
+
+
+async def test_a_title_edit_is_listed_and_applied(demo: Demo) -> None:
+    await load(demo.client, THEATRE)
+    renamed = ACL.replace('viewers: ["group:crew"] }', 'viewers: ["group:crew"], title: "Fly Tower" }')
+    (demo.folder / "acl.yaml").write_text(renamed, encoding="utf-8")
+    assert (await check(demo.client, THEATRE))["changes"]["documents_edited"] == ["Fly Tower"]
+    assert (await load(demo.client, THEATRE))["error"] is None
+    assert "Fly Tower" in {d["title"] for d in (await board(demo.client, THEATRE, "nora"))["documents"]}
+    assert not any((await check(demo.client, THEATRE))["changes"].values())
+
+
+async def test_an_edit_that_moves_no_document_is_still_a_change(demo: Demo) -> None:
+    await load(demo.client, THEATRE)
+    assert not any((await check(demo.client, THEATRE))["changes"].values())
+
+    (demo.folder / "acl.yaml").write_text(ACL.replace("admins: [nora]", "admins: [tom]"), encoding="utf-8")
+    changes = (await check(demo.client, THEATRE))["changes"]
+    assert (changes["admins_added"], changes["admins_removed"]) == (["tom"], ["nora"])
+    assert changes["not_loaded"]
+
+    cast = ACL.replace("groups:\n", 'groups:\n  cast: ["user:sam"]\n')
+    (demo.folder / "acl.yaml").write_text(cast, encoding="utf-8")
+    changes = (await check(demo.client, THEATRE))["changes"]
+    assert (changes["admins_added"], changes["gained"], changes["not_loaded"]) == ([], [], True)
+    await load(demo.client, THEATRE)
+    assert not any((await check(demo.client, THEATRE))["changes"].values())
+
+
+async def test_nothing_else_runs_on_a_company_during_a_reset(demo: Demo, monkeypatch: pytest.MonkeyPatch) -> None:
+    await load(demo.client, THEATRE)
+    body = {"fingerprint": (await check(demo.client, THEATRE))["fingerprint"]}
+    admin = await bearer(demo.client, THEATRE, "nora")
+    services = demo.app.state.host.served_app(THEATRE).state.services
+    entered, release = asyncio.Event(), asyncio.Event()
+    real = services.ingest.sync
+
+    async def held(*args: Any, **kwargs: Any) -> Any:
+        entered.set()
+        await release.wait()
+        return await real(*args, **kwargs)
+
+    monkeypatch.setattr(services.ingest, "sync", held)
+    running = asyncio.create_task(demo.client.post(f"/c/{THEATRE}/reset", headers=admin))
+    await entered.wait()
+    try:
+        assert (await demo.client.post(f"/companies/{THEATRE}/load", json=body)).status_code == 409
+        assert (await demo.client.delete(f"/companies/{THEATRE}/data")).status_code == 409
+        assert (await demo.client.post(f"/c/{THEATRE}/reset", headers=admin)).status_code == 409
+    finally:
+        release.set()
+    assert (await running).status_code == 200
+
+
+async def test_nothing_else_runs_on_a_company_during_a_delete(demo: Demo, monkeypatch: pytest.MonkeyPatch) -> None:
+    await load(demo.client, THEATRE)
+    body = {"fingerprint": (await check(demo.client, THEATRE))["fingerprint"]}
+    entered, release = asyncio.Event(), asyncio.Event()
+    real = demo.backend.delete
+
+    async def held(slug: str) -> None:
+        entered.set()
+        await release.wait()
+        await real(slug)
+
+    monkeypatch.setattr(demo.backend, "delete", held)
+    running = asyncio.create_task(demo.client.delete(f"/companies/{THEATRE}/data"))
+    await entered.wait()
+    try:
+        assert (await demo.client.post(f"/companies/{THEATRE}/load", json=body)).status_code == 409
+        assert (await demo.client.delete(f"/companies/{THEATRE}/data")).status_code == 409
+    finally:
+        release.set()
+    assert (await running).status_code == 200
+    assert THEATRE not in demo.backend.data

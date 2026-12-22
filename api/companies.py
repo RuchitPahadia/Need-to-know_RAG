@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Literal
 
 from fastapi import APIRouter, FastAPI, HTTPException, Request, status
@@ -148,6 +149,12 @@ def _sentence(exc: Exception) -> str:
     return LOAD_FAILED
 
 
+async def _purge(services: Services, paths: frozenset[str]) -> None:
+    """A document that can no longer be parsed must not stay served as what it said before."""
+    for path in sorted(paths):
+        await services.ingest.delete_document("local", path)
+
+
 async def _close(opened: OpenCompany) -> None:
     try:
         await opened.close()
@@ -159,6 +166,7 @@ async def _close(opened: OpenCompany) -> None:
 class _Served:
     company: OpenCompany
     app: FastAPI
+    root: Path  # the folder its stored text came from
 
 
 @dataclass
@@ -221,6 +229,9 @@ class CompanyHost:
     async def listing(self) -> Listing:
         companies = await self._companies()
         stored = await self._stored()
+        for slug, entry in list(self._entries.items()):
+            if not entry.lock.locked():
+                await self._retire_if_replaced(entry, find_company(companies, slug))
         items: list[Item] = []
         seen: set[str] = set()
         for company in companies:
@@ -233,11 +244,24 @@ class CompanyHost:
         provider, model = _provider(self.llm)
         return Listing(provider=provider, model=model, companies=items)
 
+    async def _retire_if_replaced(self, entry: _Entry, company: Company | None) -> None:
+        """Stop serving stored text once its folder is gone, or the slug now means another folder."""
+        served = entry.served
+        if served is None or (company is not None and company.root == served.root):
+            return
+        entry.served = None
+        entry.fingerprint = entry.admin = entry.error = None
+        entry.unread = []
+        entry.users = []
+        await _close(served.company)
+
     async def check(self, slug: str) -> Check:
         company = find_company(await self._companies(), slug)
         if company is None:
             raise HTTPException(status.HTTP_404_NOT_FOUND, UNKNOWN)
         entry = self._entries.get(slug)
+        if entry is not None and not entry.lock.locked():
+            await self._retire_if_replaced(entry, company)
         if entry is None or entry.served is None:
             # Reading what a closed company has stored would mean opening it.
             return (await self._check_folder(company)).report
@@ -257,6 +281,8 @@ class CompanyHost:
             overrides=overrides,
             live=live,
         )
+        if result.report.changes is not None:
+            result.report.changes.not_loaded = result.report.fingerprint != entry.fingerprint
         return result.report
 
     async def load(self, slug: str, fingerprint: str) -> Item:
@@ -274,6 +300,7 @@ class CompanyHost:
             if result.checked.fingerprint != fingerprint:
                 raise HTTPException(status.HTTP_409_CONFLICT, CHANGED)
             stored = slug in await self._stored()
+            await self._retire_if_replaced(entry, company)
             entry.source = CheckedSource(result.checked)
             entry.error = None
             entry.task = asyncio.create_task(self._load_in_background(slug, entry))
@@ -305,6 +332,8 @@ class CompanyHost:
             services = opened.services
             users = await asyncio.to_thread(manifest_users, source.checked.root)
             await services.revocation.audit("demo", "demo_load", f"source:{source.name}")
+            # Before the sync, which grants people before it reads documents, and may not finish.
+            await _purge(services, source.checked.unread)
             report = await services.ingest.sync(source)
             outcome = load_outcome(report)
             if not outcome.ok:
@@ -314,7 +343,7 @@ class CompanyHost:
             entry.unread = outcome.unread
             entry.fingerprint = source.checked.fingerprint
             if served is None:
-                entry.served = _Served(opened, self._company_app(slug, services))
+                entry.served = _Served(opened, self._company_app(slug, services), source.checked.root)
         finally:
             if entry.served is None:
                 entry.unread = []

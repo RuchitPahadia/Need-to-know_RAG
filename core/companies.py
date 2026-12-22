@@ -25,9 +25,9 @@ from core.acl import apply_overrides, document_tuples, principal_tuples
 from core.authz import InMemoryAuthz
 from core.config import PROJECT_ROOT, Settings
 from core.ingest import SyncReport
-from core.parsing import DocumentTooLarge, UnsupportedDocument
+from core.parsing import DocumentTooLarge, UnsupportedDocument, parse
 from core.sources.base import AclValidationError, SourceEntry, SourceSnapshot, SourceUnavailable
-from core.sources.local import DEFAULT_MAX_DOCUMENT_BYTES, LocalFolderSource, _is_junction, _title
+from core.sources.local import DEFAULT_MAX_DOCUMENT_BYTES, LocalFolderSource, _is_junction
 from core.types import DocumentRecord, Principals, RelTuple, SourceDocument, document_object
 
 SAMPLE_ROOT = PROJECT_ROOT / "sample_data"
@@ -37,6 +37,7 @@ MAX_SLUG_CHARS = 40
 MAX_PEOPLE = 25
 MAX_DOCUMENTS = 250
 MAX_COMPANY_FILE_BYTES = 64 * 1024
+MAX_MANIFEST_BYTES = 256 * 1024
 MAX_NAME_CHARS = 80
 MAX_LABEL_CHARS = 40
 MAX_QUESTIONS = 8
@@ -79,6 +80,10 @@ class Changes(BaseModel):
     documents_edited: list[str]
     gained: list[Change]
     lost: list[Change]
+    admins_added: list[str]
+    admins_removed: list[str]
+    # The folder is not what was last loaded in full, which every list above can miss (a group, an admin).
+    not_loaded: bool = False
 
 
 class Check(BaseModel):
@@ -107,6 +112,7 @@ class Checked:
     entries: Mapping[str, SourceEntry]
     hashes: Mapping[str, str]  # path -> SHA-256 of the bytes
     oversized: frozenset[str]
+    unread: frozenset[str]  # cannot be parsed, so nothing stored under these paths may stay
 
 
 @dataclass(frozen=True)
@@ -185,6 +191,8 @@ def find_company(companies: Sequence[Company], slug: str) -> Company | None:
 def manifest_users(root: Path) -> list[str]:
     """The people in the order acl.yaml names them. Only for display order: an unreadable manifest gives []."""
     try:
+        if _manifest_problem(root / "acl.yaml"):
+            return []
         raw = yaml.safe_load((root / "acl.yaml").read_text(encoding="utf-8"))
         return [str(u) for u in raw.get("users", [])]
     except Exception:
@@ -193,6 +201,21 @@ def manifest_users(root: Path) -> list[str]:
 
 def _is_link(path: Path) -> bool:
     return os.path.islink(path) or _is_junction(str(path))
+
+
+def _manifest_problem(path: Path) -> str | None:
+    """Why acl.yaml must not be loaded at all. An alias repeats a whole list, so a few KB can cost gigabytes."""
+    if _is_link(path):
+        return "acl.yaml is a link; it must be a real file."
+    try:
+        if path.stat().st_size > MAX_MANIFEST_BYTES:
+            return "acl.yaml is over 256 KB."
+        events = yaml.parse(path.read_text(encoding="utf-8"), Loader=yaml.SafeLoader)
+        if any(isinstance(e, yaml.AliasEvent) for e in events):
+            return "acl.yaml uses a YAML alias (*name); write the list out instead."
+    except (OSError, UnicodeDecodeError, yaml.YAMLError, RecursionError):
+        return None  # the loader says what is wrong
+    return None
 
 
 def _printable(text: str) -> str:
@@ -210,7 +233,9 @@ def _company(root: Path, slug: str, default_name: str, problem: str | None = Non
     name, questions, warnings = default_name, [], []
     path = root / "company.yaml"
     raw: Any = None
-    if path.is_file():
+    if _is_link(path):
+        warnings.append("company.yaml is a link and was ignored.")
+    elif path.is_file():
         try:
             if path.stat().st_size > MAX_COMPANY_FILE_BYTES:
                 warnings.append("company.yaml is over 64 KB and was ignored.")
@@ -344,6 +369,8 @@ def _check(
         problems.append("The docs folder is a link; it must be a real folder.")
     elif not source.docs_dir.is_dir():
         problems.append("The docs folder is missing.")
+    if manifest_problem := _manifest_problem(source.acl_path):
+        problems.append(manifest_problem)
     if len(problems) > listed:
         return blocked()
     try:
@@ -373,22 +400,35 @@ def _check(
     current: list[DocumentRecord] = []
     hashes: dict[str, str] = {}
     oversized: set[str] = set()
+    unread: set[str] = set()
     tuples = apply_overrides(principal_tuples(principals), overrides)
     for path, entry in sorted(snap.entries.items()):
+        reason = None
         try:
             try:
                 doc = source.fetch(entry)
-                title, sha = doc.title, hashlib.sha256(doc.data).hexdigest()
             except DocumentTooLarge:
                 with (source.docs_dir / path).open("rb") as f:
                     sha = hashlib.file_digest(f, "sha256").hexdigest()
-                title = entry.title or _title(Path(path), b"", "")
                 oversized.add(path)
+                unread.add(path)
                 warnings.append(f"{path} is over the limit of {max_document_bytes} bytes and will not be loaded.")
+            else:
+                title, sha = doc.title, hashlib.sha256(doc.data).hexdigest()
+                try:
+                    parse(doc.data, doc.mime_type)  # as the load will, so the check shows only what can load
+                except UnsupportedDocument as exc:
+                    reason = str(exc)
         except (OSError, AclValidationError):
             problems.append(_printable(f"{path} could not be read."))
             continue
         hashes[path] = sha
+        if path in oversized:
+            continue
+        if reason:
+            unread.add(path)
+            warnings.append(f"{path} will not be loaded: {reason}.")
+            continue
         # A stored document keeps its id, because revocations name it. A new one gets an id from its path.
         doc_id = stored[path].id if path in stored else uuid5(NAMESPACE_URL, f"{company.slug}:{path}")
         current.append(DocumentRecord(doc_id, source.name, path, _printable(title), "", sha, ""))
@@ -412,7 +452,14 @@ def _check(
         changes=None if live is None else _changes(live, view, stored, hashes),
     )
     checked = Checked(
-        company.root, max_document_bytes, fingerprint, principals, snap.entries, hashes, frozenset(oversized)
+        company.root,
+        max_document_bytes,
+        fingerprint,
+        principals,
+        snap.entries,
+        hashes,
+        frozenset(oversized),
+        frozenset(unread),
     )
     return CheckResult(report, None if problems else checked)
 
@@ -469,8 +516,15 @@ def _changes(
         documents_edited=sorted(
             d.title
             for p, d in new_docs.items()
-            if p in old_docs and p in stored and stored[p].content_sha256 != hashes[p]
+            if p in old_docs and p in stored and (stored[p].content_sha256 != hashes[p] or old_docs[p].title != d.title)
         ),
         gained=changes(after - before),
         lost=changes(before - after),
+        # Someone who joins or leaves is listed as such, not as a change of admin.
+        admins_added=sorted(_admins(new) - _admins(live) - (new_people - old_people)),
+        admins_removed=sorted(_admins(live) - _admins(new) - (old_people - new_people)),
     )
+
+
+def _admins(view: AccessView) -> set[str]:
+    return {p.id for p in view.people if p.admin}

@@ -6,6 +6,7 @@ server of DATABASE_URL is used: the application database named there is never op
 
 from __future__ import annotations
 
+import asyncio
 import os
 from collections.abc import AsyncIterator
 from pathlib import Path
@@ -14,6 +15,7 @@ from typing import Any
 import httpx
 import pytest
 
+from api.companies import CompanyHost
 from core.authz import OpenFGAAuthz
 from core.authz_setup import delete_store, find_stores, init_authz_store
 from core.companies import CheckedSource, Company, check, load_outcome
@@ -165,3 +167,37 @@ async def test_revocation_survives_a_new_store_and_delete_removes_only_its_compa
         for company in opened:
             await company.close()
     assert _foreign_state(foreign) == before
+
+
+async def test_a_reload_drops_unreadable_text_and_applies_a_new_title(stacks: CompanyStacks, tmp_path: Path) -> None:
+    company = _folder(tmp_path, "it-alpha", "ada")
+    stacks.settings.companies_dir = str(tmp_path)
+    host = CompanyHost(stacks.settings, stacks, StubLLM())
+
+    async def load() -> Services:
+        await host.load("it-alpha", (await host.check("it-alpha")).fingerprint)
+        while (app := host.served_app("it-alpha")) is None or host._entries["it-alpha"].task:
+            assert host._entries["it-alpha"].error is None
+            await asyncio.sleep(0.1)
+        assert host._entries["it-alpha"].error is None
+        services: Services = app.state.services
+        return services
+
+    try:
+        await load()
+        (company.root / "docs" / "secret.md").write_bytes(b"\xff\xfe redacted")
+        acl = company.root / "acl.yaml"
+        renamed = acl.read_text(encoding="utf-8").replace('["group:team"] }', '["group:team"], title: "Notice" }')
+        acl.write_text(renamed, encoding="utf-8")
+        services = await load()
+
+        assert (await _opens(services))["ada"] == {"all.md", "plan.md"}
+        titles = {d.title for d in await services.store.list_documents("local") if d.status == "active"}
+        assert titles == {"all", "Notice"}
+        citations = (await services.answers.answer("ada", "it-alpha secret text", 20)).citations
+        assert "secret" not in {c.title for c in citations}
+        changes = (await host.check("it-alpha")).changes
+        assert changes is not None
+        assert not any(changes.model_dump().values()), changes
+    finally:
+        await host.close()
