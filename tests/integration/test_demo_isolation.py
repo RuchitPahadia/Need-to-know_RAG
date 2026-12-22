@@ -24,21 +24,21 @@ from core.embedding import HashEmbedder
 from core.llm import StubLLM
 from core.types import RelTuple
 from tests.api.test_companies import (
-    ORACLE,
     SAMPLE,
-    SIDES,
-    THEATRE,
     allowed,
     assert_isolated,
     bearer,
     board,
+    bundled_sides,
     check,
+    copy_bundled_theatre,
     doc_of,
     item,
     load,
-    write_theatre,
 )
 from tests.conftest import SAMPLE_ALLOWED, make_settings
+from tests.unit.test_bundled_companies import THEATRE_ACCESS as ORACLE
+from tests.unit.test_bundled_companies import THEATRE_SLUG as THEATRE
 
 pytestmark = pytest.mark.integration
 
@@ -132,7 +132,7 @@ def _stores(slug: str) -> list[str]:
 async def test_two_companies_stay_apart_through_revoke_restart_and_delete(
     settings: Settings, foreign: tuple[str, str], tmp_path: Path
 ) -> None:
-    folder = write_theatre(tmp_path)
+    folder = copy_bundled_theatre(tmp_path)
     before = _foreign_state(foreign[0])
 
     async with running(settings) as client:
@@ -141,8 +141,8 @@ async def test_two_companies_stay_apart_through_revoke_restart_and_delete(
         assert (await load(client, THEATRE))["state"] == "open"
         assert allowed(await board(client, THEATRE, "nora")) == ORACLE
         assert allowed(await board(client, SAMPLE, "sam")) == SAMPLE_ALLOWED
-        await assert_isolated(client, *SIDES)
-        await _revoke(client, THEATRE, "nora", "nora", "pay.md")
+        await assert_isolated(client, *await bundled_sides(client, folder))
+        await _revoke(client, THEATRE, "nora", "ada", "office/funding.md")  # her only way in
         await _revoke(client, SAMPLE, "sam", "farah", "hr/salary-bands.md")
 
     # As after a restart of an in-memory OpenFGA: the databases stay, the stores are new and empty.
@@ -155,7 +155,7 @@ async def test_two_companies_stay_apart_through_revoke_restart_and_delete(
         assert (await item(client, THEATRE))["stored"] is True
         await load(client, THEATRE)
         assert _stores(THEATRE) != first[THEATRE]
-        assert allowed(await board(client, THEATRE, "nora")) == {**ORACLE, "nora": {"welcome.md"}}
+        assert allowed(await board(client, THEATRE, "nora")) == {**ORACLE, "ada": ORACLE["ada"] - {"office/funding.md"}}
         sample = allowed(await board(client, SAMPLE, "sam"))
         assert sample == {**SAMPLE_ALLOWED, "farah": SAMPLE_ALLOWED["farah"] - {"hr/salary-bands.md"}}
 

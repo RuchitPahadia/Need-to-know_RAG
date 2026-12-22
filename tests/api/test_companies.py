@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import re
 import shutil
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
@@ -20,6 +21,7 @@ from core.company_stack import OpenCompany
 from core.config import Settings
 from tests.company_fakes import MemoryCompanyBackend
 from tests.conftest import CANARIES, SAMPLE_ALLOWED, make_settings
+from tests.unit.test_bundled_companies import THEATRE_ACCESS, THEATRE_DIR, THEATRE_SLUG
 
 SAMPLE = "brackenfold"
 THEATRE = "it-theatre"
@@ -200,6 +202,19 @@ SIDES = (
 )
 
 
+def copy_bundled_theatre(directory: Path) -> Path:
+    return Path(shutil.copytree(THEATRE_DIR, directory / THEATRE_SLUG))
+
+
+async def bundled_sides(client: httpx.AsyncClient, root: Path) -> tuple[Side, Side]:
+    """The pair that comes with the repository: the theatre's canaries and titles are read from its copy."""
+    texts = [p.read_text(encoding="utf-8") for p in sorted((root / "docs").rglob("*.*"))]
+    canaries = [c for text in texts for c in re.findall(r"MST-[A-Z]{3}-[0-9A-Z]{4}", text)]
+    assert canaries
+    titles = [d["title"] for d in (await check(client, THEATRE_SLUG))["documents"]]
+    return SIDES[0], Side(THEATRE_SLUG, "nora", canaries + titles, texts)
+
+
 # ---------------------------------------------------------------- fixtures
 @dataclass
 class Demo:
@@ -316,6 +331,15 @@ async def test_two_open_companies_share_nothing(demo: Demo) -> None:
     await assert_isolated(demo.client, *SIDES)
     r = await demo.client.get(f"/c/{THEATRE}/board", headers=await bearer(demo.client, THEATRE, "sam"))
     assert r.status_code == 403  # an admin of the sample is not one here
+
+
+async def test_the_bundled_companies_open_as_written_and_share_nothing(demo: Demo) -> None:
+    root = copy_bundled_theatre(demo.folder.parent)
+    sides = await bundled_sides(demo.client, root)
+    checked = await check(demo.client, THEATRE_SLUG)
+    assert (await load(demo.client, THEATRE_SLUG))["unread"] == []
+    assert allowed(checked) == allowed(await board(demo.client, THEATRE_SLUG, "nora")) == THEATRE_ACCESS
+    await assert_isolated(demo.client, *sides)
 
 
 @pytest.mark.parametrize("path", ["admin/sync", "admin/sync/"])
