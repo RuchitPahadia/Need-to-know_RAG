@@ -125,7 +125,8 @@ changes: {"people_added": [], "people_removed": [], "documents_added": ["title"]
   what was last loaded in full (a group or folder rule can change without moving anyone), and the page then offers to load.
 - A document the check cannot parse is left out of `documents`, `access` and the lists, and named in a warning. Loading
   first removes anything stored under its path, so it is never served as what it said before.
-- An open company stops being served (it is listed as closed) once its folder is gone or its slug means another folder.
+- At the next list, check or load after its folder is gone or its slug means another folder, an open company stops being
+  served and is listed as closed. New contents at the same path are an ordinary edit: served as loaded until loaded again.
 - **What counts as loaded:** `unread` is only for a document that cannot be parsed (`UnsupportedDocument`, `DocumentTooLarge`). The sync report hides every other
   exception in `failed`, a `FolderChanged` too, so any other failure, and any `in_flight` document, makes the load or reset fail. A first load that fails
   leaves the company closed. After a hard kill a document can stay marked as loading until its lease ends, so companies use the shortest lease

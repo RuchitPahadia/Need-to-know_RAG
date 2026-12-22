@@ -1251,6 +1251,8 @@ async function lookAgain() {
   if (!current(v) || isBusy(v)) return;
   const item = find(v.slug);
   if (!item) return show(state.companies[0]);
+  // The server stopped serving it, as when its folder is gone: the open page would only get "not open".
+  if (v.item.state === "open" && item.state === "closed") return show(item);
   if (v.view !== "check" || !v.check || v.item.state !== "closed") return;
   const read = ++v.checkRead;
   const check = await send(`/companies/${v.slug}/check`, { signal: v.abort.signal }).catch(() => null);
