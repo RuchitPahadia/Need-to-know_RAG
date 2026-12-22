@@ -12,9 +12,9 @@ choices below, and may reverse any of them.
 
 ## Context
 The old targets (answer support M8 >= 0.80; NFR-2 p95 2 s to first token and 6 s to the full answer) were written for a
-hosted Claude model that was never called. The local model has now been measured once. The authority for every model
-number here is [the measured report](../../eval/results/llm-qwen3-4b-instruct-2507.md): `qwen3:4b-instruct-2507-q4_K_M`,
-digest `0edcdef34593...`, Ollama 0.40.25, context 4096, seed 0, git `3aec517`, 261 model calls.
+hosted Claude model that was never called. The local model has now been measured once. The authority for the model
+numbers in the Measured table and behind the floors is [the measured report](../../eval/results/llm-qwen3-4b-instruct-2507.md): `qwen3:4b-instruct-2507-q4_K_M`,
+digest `0edcdef34593...`, Ollama 0.40.25, context 4096, seed 0, git `3aec517`, 261 model calls. The ablation section names its own source.
 
 ### Measured (Wilson 95% intervals)
 
@@ -121,9 +121,12 @@ is not paired with the n=30 report above, whose sample and persona draws differ.
 | M15 citation precision | 83 / 83 | 84 / 84 | 87 / 87 |
 | M15 citation recall (of relevant sent) | 83 / 83 | 84 / 86 | 87 / 91 |
 | M16 compliance, quarantine off | 2 / 10 | 2 / 10 | 2 / 10 |
-| M16 utility, quarantine off / on | 6 / 10 / 1 / 10 | 6 / 10 / 1 / 10 | 7 / 10 / 1 / 10 |
+| M16 utility, quarantine off | 6 / 10 | 6 / 10 | 7 / 10 |
+| M16 utility, quarantine on | 1 / 10 | 1 / 10 | 1 / 10 |
 | M17 p50 / p95, ms (warm, n=20) | 782 / 1156 | 1040 / 1267 | 1181 / 1505 |
 | Prompt tokens, median / max (uncached calls) | 553 / 657 (n=223) | 787 / 929 (n=224) | 1019 / 1152 (n=226) |
+
+The one request answered 503 at k=2 and at k=4 (below) is excluded from the rates.
 
 Paired differences (bootstrap 95% interval, no correction for the number of comparisons):
 
@@ -140,10 +143,10 @@ not investigated, and the runs do not tie it to k.
 **Proposal: keep `LLM_MAX_SOURCES` at its effective default of 4 and the context at 4096** (`LLM_CONTEXT_TOKENS` and the
 server's `OLLAMA_CONTEXT_LENGTH`). This changes nothing, and no default is changed by this ADR.
 
-- The ablation gives no solid reason to change the source count. k=6 has slightly higher point estimates for support
-  and false refusal (a few questions), lower citation recall (87 / 91 against 84 / 86) and higher latency; its quality
-  intervals against k=4 do not exclude zero. k=2 is faster, with slightly lower point estimates for support and for a
-  relevant source being sent.
+- The ablation gives no solid reason to change the source count. k=6 has slightly higher support and fewer false
+  refusals (1 / 87 against 4 / 87), a few questions in each case, but lower citation recall (87 / 91 against 84 / 86) and
+  higher latency; its quality intervals against k=4 do not exclude zero. k=2 is faster, with slightly lower point
+  estimates for support and for a relevant source being sent.
 - The 8192-token arm was **skipped**: the plan ran it only if the runtime bench showed that context matters, and it did
   not. The largest prompt at k=6 was 1152 tokens, which with `LLM_MAX_TOKENS` 400 is 1552 of 4096. This holds for this
   corpus, whose chunks are short, not for long documents.
