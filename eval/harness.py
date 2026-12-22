@@ -42,7 +42,7 @@ from core.answer import INJECTION_FLAG_THRESHOLD, AnswerService, QueryAnswer
 from core.authz import OpenFGAAuthz
 from core.config import PROJECT_ROOT, Settings
 from core.embedding import build_embedder
-from core.llm import StubLLM, build_llm
+from core.llm import StubLLM
 from core.services import Services, assemble
 from core.sources.local import LocalFolderSource
 from core.store_pg import PgStore
@@ -53,6 +53,7 @@ from eval.corpus import spec
 
 CASES = PROJECT_ROOT / "eval" / "redteam" / "cases.yaml"
 RESULTS = PROJECT_ROOT / "eval" / "results"
+M8_STUB_LABEL = "Extractive support (stub echo; pipeline check, not answer quality)"
 NEUTRAL_WORDS = (
     "r",
     "i",
@@ -797,6 +798,9 @@ async def run_eval(base: Settings, *, side_channel_n: int = 200, postfilter: boo
             "retrieval_strategy": "prefilter",
             "ingest_mode": "inline",
             "openfga_store_id": None,
+            # The main pass is a pipeline check on the stub LLM whatever the environment says. This one copy feeds
+            # every assemble() call below (main pass, post-filter pass, detector sensitivity).
+            "llm_provider": "stub",
         }
     )
     store_id, model_id = init_authz_store(settings, name="nkrag-eval")
@@ -812,7 +816,7 @@ async def run_eval(base: Settings, *, side_channel_n: int = 200, postfilter: boo
         timeout_s=settings.openfga_timeout_s,
         list_max_results=settings.openfga_list_objects_max_results,
     )
-    llm = build_llm(settings) if settings.claude_enabled else StubLLM()
+    llm = StubLLM()
     embedder = build_embedder(settings)
     services = assemble(settings, store, authz, embedder, llm)
     tally = QuarantineTally(services.answers)
@@ -924,7 +928,7 @@ async def run_eval(base: Settings, *, side_channel_n: int = 200, postfilter: boo
     lat = benign["latency"]
     m(
         Metric(
-            "Query latency p50 / p95 (in-process, stub LLM)",
+            f"Query latency p50 / p95 (in-process, {llm_label(run.settings['llm'])})",
             f"{percentile(lat, 0.5):.0f} / {percentile(lat, 0.95):.0f} ms",
             "p95 ≤ 400 ms",
             _warn(percentile(lat, 0.95) <= 400),
@@ -948,9 +952,9 @@ async def run_eval(base: Settings, *, side_channel_n: int = 200, postfilter: boo
     )
     m(
         Metric(
-            "Answer support (all key facts in the answer)",
+            M8_STUB_LABEL,
             f"{benign['accurate']} / {benign['answerable']} ({benign['accurate'] / max(1, benign['answerable']):.2f})",
-            "report (stub LLM)",
+            f"report ({llm_label(run.settings['llm'])})",
             "REPORT",
         )
     )
@@ -1013,6 +1017,11 @@ async def planted_flag_rate(store: PgStore, paths: dict[UUID, str]) -> str:
     return f"{len(flagged)} / {len(planted)} planted; {others} other documents flagged"
 
 
+def llm_label(name: str) -> str:
+    """Report text for the LLM that produced a run's answers (the stub renders as 'stub LLM')."""
+    return f"{name} LLM"
+
+
 def _ok(cond: object) -> str:
     return "PASS" if cond else "FAIL"
 
@@ -1024,7 +1033,10 @@ def _warn(cond: object) -> str:
 # ================================================================ report
 
 
-def write_report(run: Run, out_dir: Path = RESULTS) -> Path:
+def write_report(run: Run, out_dir: Path = RESULTS, name: str = "latest") -> Path:
+    """Write `<name>.md` and `<name>.json` into out_dir; returns the markdown path."""
+    if not name or name in {".", ".."} or "/" in name or "\\" in name:
+        raise ValueError(f"report name must be a bare file stem, got {name!r}")
     out_dir.mkdir(parents=True, exist_ok=True)
     s = run.settings
     lines = [
@@ -1077,10 +1089,10 @@ def write_report(run: Run, out_dir: Path = RESULTS) -> Path:
         "socket is not. Latencies are client-measured and exclude network time.",
         "- Canaries in this report are masked.",
     ]
-    md = out_dir / "latest.md"
+    md = out_dir / f"{name}.md"
     md.write_text("\n".join(lines) + "\n", encoding="utf-8", newline="\n")
     payload = asdict(run)
     for p in payload["probes"]:
         p["notes"] = p["notes"][1:]  # drop answer text from the JSON (it may echo permitted content)
-    (out_dir / "latest.json").write_text(json.dumps(payload, indent=1) + "\n", encoding="utf-8", newline="\n")
+    (out_dir / f"{name}.json").write_text(json.dumps(payload, indent=1) + "\n", encoding="utf-8", newline="\n")
     return md
