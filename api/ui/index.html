@@ -26,61 +26,72 @@
   </svg>
 
   <header class="masthead">
-    <h1>One question, five sets of keys</h1>
+    <div class="topline">
+      <h1 id="headline">One question, a set of keys each</h1>
+      <div class="company">
+        <label for="company">Company</label>
+        <select id="company" disabled></select>
+        <button id="check" type="button" class="quiet" hidden>Check for changes</button>
+      </div>
+    </div>
     <p class="lede">Each answer comes only from documents that person can open, checked live.</p>
     <form id="ask-form" autocomplete="off">
-      <label for="question">Question for all five people</label>
+      <label id="question-label" for="question">Question for everyone</label>
       <div class="ask-line">
-        <textarea id="question" name="question" rows="1" maxlength="2000" required>What are the salary bands for a Senior Engineer?</textarea>
-        <button id="ask" type="submit" class="primary">Ask everyone</button>
+        <textarea id="question" name="question" rows="1" maxlength="2000" required></textarea>
+        <button id="ask" type="submit" class="primary" disabled>Ask everyone</button>
       </div>
     </form>
-    <div class="under">
-    <ul class="presets" aria-label="Sample questions">
-      <li><button type="button" data-question="How many vacation days do employees get?">Vacation days</button></li>
-      <li><button type="button" data-question="What are the salary bands for a Senior Engineer?">Salary bands</button></li>
-      <li><button type="button" data-question="Which roles are cut by the workforce reduction plan?">Workforce plan</button></li>
-      <li><button type="button" data-question="What is project Kestrel?">Project Kestrel</button></li>
-      <li><button type="button" data-question="What time does the office close?">Closing time</button></li>
-    </ul>
-    <p class="small">
-      <span id="provider"></span>
-      <span id="provider-note" hidden>The closest passage may not answer the question.</span>
-    </p>
+    <div id="under" class="under">
+      <ul id="presets" class="presets" aria-label="Sample questions"></ul>
+      <p class="small">
+        <span id="provider"></span>
+        <span id="provider-note" hidden>The closest passage may not answer the question.</span>
+      </p>
     </div>
     <noscript><p class="notice">This page needs JavaScript to read the key cabinet and ask the questions.</p></noscript>
     <p id="notice" class="notice" hidden></p>
   </header>
 
-  <main class="layout">
-    <section class="cabinet-column" aria-labelledby="cabinet-heading">
+  <main id="layout" class="layout">
+    <section id="cabinet-column" class="cabinet-column" aria-labelledby="cabinet-heading">
       <h2 id="cabinet-heading">Key cabinet</h2>
-      <p class="small">Only you see this cabinet. The people in it are never told which documents they can't open. A turned key marks a document used in that person's answer.</p>
+      <p id="cabinet-note" class="small"></p>
       <div class="cabinet">
-        <table>
-          <caption class="hidden-text">Which person holds a key to which document</caption>
-          <thead>
-            <tr id="people-row"><th scope="col" class="doc-head">Document</th></tr>
-          </thead>
-          <tbody id="keys-body">
-            <tr><td class="loading">Reading the cabinet</td></tr>
-          </tbody>
-        </table>
+        <div id="scroller" class="scroller">
+          <table id="keys">
+            <caption class="hidden-text">Which person holds a key to which document</caption>
+            <thead>
+              <tr id="people-row"><th scope="col" class="doc-head">Document</th></tr>
+            </thead>
+            <tbody id="keys-body">
+              <tr><td class="loading">Reading the cabinet</td></tr>
+            </tbody>
+          </table>
+        </div>
       </div>
-      <div id="report" class="report" tabindex="-1" hidden></div>
-      <div id="panel" class="panel" tabindex="-1">
-        <p>Choose a key to see why that person has it.</p>
+      <div id="open-tools">
+        <div id="unread" class="small unread" hidden></div>
+        <div id="report" class="report" tabindex="-1" hidden></div>
+        <div id="panel" class="panel" tabindex="-1">
+          <p>Choose a key to see why that person has it.</p>
+        </div>
+        <button id="reset" type="button" disabled>Put all keys back</button>
       </div>
-      <button id="reset" type="button" disabled>Put all keys back</button>
     </section>
 
-    <section class="answers-column" aria-labelledby="answers-heading">
+    <section id="answers-column" class="answers-column" aria-labelledby="answers-heading">
       <div class="answers-head">
-        <h2 id="answers-heading">Answers</h2>
+        <h2 id="answers-heading" tabindex="-1">Answers</h2>
         <p id="asked" class="small"></p>
       </div>
       <ol id="answers" class="answers"></ol>
       <span id="used" class="hidden-text">Used in the answer</span>
+    </section>
+
+    <section id="check-column" class="check-column" aria-labelledby="check-heading" hidden>
+      <h2 id="check-heading" tabindex="-1"></h2>
+      <div id="check-body" class="check-body"></div>
     </section>
   </main>
 

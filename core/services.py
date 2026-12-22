@@ -106,9 +106,17 @@ def assemble(settings: Settings, store: Store, authz: AuthzClient, embedder: Emb
 
 
 @asynccontextmanager
-async def open_services(settings: Settings, *, need_llm: bool = True) -> AsyncIterator[Services]:
+async def open_services(
+    settings: Settings,
+    *,
+    need_llm: bool = True,
+    embedder: Embedder | None = None,
+    llm: LLM | None = None,
+    pool_max_size: int | None = None,
+) -> AsyncIterator[Services]:
     """Real backends: Postgres + OpenFGA. Requires OPENFGA_STORE_ID / OPENFGA_AUTHORIZATION_MODEL_ID.
-    `need_llm=False` (CLI, worker): never construct the LLM client, so no API key is needed or read."""
+    `need_llm=False` (CLI, worker): never construct the LLM client, so no API key is needed or read.
+    An `embedder` or `llm` passed in is shared by the caller: it is used as it is and not closed here."""
     from core.store_pg import PgStore
 
     if not settings.openfga_store_id or not settings.openfga_authorization_model_id:
@@ -119,6 +127,7 @@ async def open_services(settings: Settings, *, need_llm: bool = True) -> AsyncIt
         exact_scan_max_chunks=settings.exact_scan_max_chunks,
         statement_timeout_ms=settings.db_statement_timeout_ms,
         pool_timeout_s=settings.db_pool_timeout_s,
+        **({} if pool_max_size is None else {"max_size": pool_max_size}),
     )
     authz = OpenFGAAuthz(
         settings.openfga_api_url,
@@ -127,14 +136,15 @@ async def open_services(settings: Settings, *, need_llm: bool = True) -> AsyncIt
         timeout_s=settings.openfga_timeout_s,
         list_max_results=settings.openfga_list_objects_max_results,
     )
-    llm: LLM | None = None
+    built: LLM | None = None
     try:
-        llm = build_llm(settings) if need_llm else StubLLM()
-        yield assemble(settings, store, authz, build_embedder(settings), llm)
+        if llm is None:
+            llm = built = build_llm(settings) if need_llm else StubLLM()
+        yield assemble(settings, store, authz, embedder or build_embedder(settings), llm)
     finally:
         try:
             # The provider owns an HTTP client (openai_compat); close it so the event loop shuts down cleanly.
-            aclose = getattr(llm, "aclose", None)
+            aclose = getattr(built, "aclose", None)
             if aclose is not None:
                 await aclose()
         finally:

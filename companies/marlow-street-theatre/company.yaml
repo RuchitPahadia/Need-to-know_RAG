@@ -1,0 +1,8 @@
+# Invented company. The first question is asked when the company opens.
+name: Marlow Street Theatre
+questions:
+  - { label: Next season, question: "Which play opens the next season?" }
+  - { label: Director's fee, question: "How much is the guest director paid?" }
+  - { label: Fly bars, question: "How much weight can a fly bar carry?" }
+  - { label: Free tickets, question: "How many free tickets can I have?" }
+  - { label: Studio theatre, question: "Is the studio theatre going to close?" }

@@ -21,3 +21,4 @@ accepted by delegation with the owner's review still outstanding.
 | [0013](0013-local-first-free-llm-stack.md) | Local-first, free LLM stack: `openai_compat` provider, no paid key anywhere; supersedes 0012, amends 0007 | Accepted |
 | [0014](0014-remote-llm-egress-and-gemini-eval-judge.md) | Remote LLM egress policy (loopback-only by default) and the guarded, eval-only Gemini judge | Accepted |
 | [0015](0015-rebaselined-eval-targets.md) | Re-baselined eval targets for the local model: old targets retired, floors proposed only, no default changed | Accepted by delegation on 2026-12-22, owner review outstanding |
+| [0016](0016-one-database-and-store-per-company.md) | Demo companies are isolated by one Postgres database and one OpenFGA store each | Accepted by delegation on 2026-12-23, owner review outstanding |

@@ -70,6 +70,25 @@ button:disabled { border-color: var(--edge); background: transparent; color: var
 /* Question */
 
 .masthead { margin-bottom: var(--s3); }
+.topline { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--s2) var(--s5); }
+.topline h1 { min-width: 0; }
+.company { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s2); min-width: 0; max-width: 100%; }
+.company label { font-size: 14px; color: var(--quiet); }
+.company select {
+  /* A fixed width: sized by its longest name, the menu would push itself off the headline's line. */
+  width: 260px;
+  min-width: 0;
+  max-width: 100%;
+  min-height: 40px;
+  padding: 0 var(--s2);
+  border: 1px solid #54696f;
+  border-radius: 3px;
+  background: var(--paper);
+  color: var(--ink);
+  font: inherit;
+  text-overflow: ellipsis;
+}
+button.quiet { border-color: var(--edge); background: transparent; font-size: 14px; }
 .lede { margin-top: var(--s1); font-size: 19px; }
 #ask-form { max-width: 760px; margin-top: var(--s2); }
 #ask-form label { display: block; margin-bottom: var(--s1); font-size: 14px; color: var(--quiet); }
@@ -90,7 +109,8 @@ button:disabled { border-color: var(--edge); background: transparent; color: var
 #ask { min-height: 48px; }
 .under { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s1) var(--s5); margin-top: var(--s2); }
 .presets { display: flex; flex-wrap: wrap; gap: var(--s2); }
-.presets button { font-size: 14px; border-color: var(--edge); background: transparent; }
+.presets button { max-width: 100%; font-size: 14px; border-color: var(--edge); background: transparent; overflow-wrap: anywhere; }
+.presets li { min-width: 0; max-width: 100%; }
 .notice {
   max-width: 760px;
   margin-top: var(--s4);
@@ -137,6 +157,29 @@ button:disabled { border-color: var(--edge); background: transparent; color: var
   box-shadow: inset 0 0 0 1px var(--ink);
 }
 table { width: 100%; border-collapse: collapse; table-layout: fixed; }
+/* Positioned, so the hidden caption and texts stay inside the frame and never widen the page. */
+.scroller { position: relative; }
+.scroller.bounded { max-height: 70vh; overflow: auto; scrollbar-width: thin; scroll-padding: 48px 0 0 200px; }
+.bounded thead th { position: sticky; top: 0; z-index: 2; background: var(--enamel); box-shadow: 0 2px 0 var(--ink); }
+table.many { table-layout: auto; }
+.many th.person, .many td { min-width: 52px; }
+.many .title { display: block; min-width: 144px; max-width: 220px; }
+.many tbody th, .many th.doc-head { position: sticky; left: 0; background: var(--enamel); box-shadow: 1px 0 0 var(--edge); }
+.many tbody th { z-index: 1; }
+.many th.doc-head { z-index: 3; }
+.bounded .many th.doc-head { box-shadow: 0 2px 0 var(--ink); }
+/* Long names stand on end, read from the bottom up. */
+.turn-names th.person { padding: var(--s1) 0; vertical-align: bottom; }
+.turn-names th.person span {
+  display: inline-block;
+  max-height: 176px;
+  overflow: hidden;
+  line-height: 1.25;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  writing-mode: vertical-rl;
+  transform: rotate(180deg);
+}
 th, td { padding: 0; }
 thead th {
   height: 40px;
@@ -197,6 +240,8 @@ button.slot[aria-expanded="true"] { border-color: var(--action); box-shadow: 0 0
   to { visibility: hidden; transform: translateY(16px); opacity: 0; }
 }
 
+#open-tools > * + * { margin-top: var(--s3); }
+.unread { max-width: 560px; overflow-wrap: anywhere; }
 .report, .panel { max-width: 560px; padding: var(--s3) var(--s4); background: var(--paper); }
 .panel:not(:has(h3)) { padding: 0; background: none; }
 .report:not([hidden]) + .panel:not(:has(h3)) { display: none; }
@@ -218,6 +263,7 @@ button.slot[aria-expanded="true"] { border-color: var(--action); box-shadow: 0 0
   padding: var(--s3) var(--s4) var(--s1);
 }
 .person-row + .person-row { border-top: 1px solid var(--rule); }
+.who { min-width: 0; overflow-wrap: anywhere; }
 .who p { line-height: 1.35; }
 .said { max-width: 66ch; min-width: 0; }
 .said > * + * { margin-top: var(--s2); }
@@ -250,18 +296,36 @@ pre {
   .person-row { grid-template-columns: 76px minmax(0, 1fr); gap: var(--s3); padding-inline: var(--s3); }
 }
 
+/* The check */
+
+.check-body { margin-top: var(--s2); border-top: 2px solid var(--ink); background: var(--paper); overflow-wrap: anywhere; }
+.check-body > .part { padding: var(--s3) var(--s4); }
+.check-body > .part + .part { border-top: 1px solid var(--rule); }
+.check-body > .part > * + * { margin-top: var(--s2); }
+.check-body li { max-width: 66ch; }
+.check-body li + li { margin-top: var(--s1); }
+.check-body > .flag { border-left: 4px solid var(--warning); font-size: 16px; }
+.check-body > .actions { align-items: center; }
+.check-body > .actions > * + * { margin-top: 0; }
+button.danger { border-color: var(--warning); color: var(--warning); }
+button.danger:hover:not(:disabled) { background: #f6e9e8; }
+
 /* Narrow screens */
 
 @media (max-width: 559px) {
   body { padding: var(--s4) var(--s2) var(--s6); }
   h1 { font-size: 23px; }
   .lede { font-size: 16px; }
-  .masthead, .cabinet-column > h2, .cabinet-column > p, .answers-head { padding: 0 var(--s1); }
+  .masthead, .cabinet-column > h2, .cabinet-column > p, .answers-head, .check-column > h2 { padding: 0 var(--s1); }
+  .company select { flex: 1 1 160px; }
   #question { font-size: 16px; }
   #ask { flex: 1 1 100%; }
   .cabinet { padding: 0 0 var(--s1); border-width: 4px; }
   thead th { font-size: 14px; font-weight: 400; }
   thead th.person { width: 40px; }
+  .many th.person, .many td { min-width: 40px; }
+  .many .title { width: 112px; min-width: 112px; }
+  .scroller.bounded { scroll-padding-left: 128px; }
   tbody th { padding-right: var(--s1); font-size: 14px; }
   .slot { width: 40px; }
   .slot svg { width: 36px; height: 40px; margin: -20px 0 0 -18px; }

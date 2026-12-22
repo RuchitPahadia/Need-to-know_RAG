@@ -16,22 +16,23 @@ from pathlib import Path
 from typing import Any, TypeVar
 from uuid import UUID
 
-import httpx
 import typer
 from pydantic import ValidationError
 
 from api.schemas import MAX_K, MAX_QUESTION_CHARS
+from core.authz_setup import init_authz_store as init_authz_store  # eval/harness.py imports it from here
 from core.config import PROJECT_ROOT, Settings, get_settings
 from core.logging import configure_logging
 
 app = typer.Typer(no_args_is_help=True, add_completion=False, help="Need-to-Know RAG operations")
 overrides_app = typer.Typer(no_args_is_help=True, help="Admin revocation overrides (acl_overrides)")
 app.add_typer(overrides_app, name="overrides")
+company_app = typer.Typer(no_args_is_help=True, help="Demo companies, one folder each (docs/plans/companies.md)")
+app.add_typer(company_app, name="company")
 T = TypeVar("T")
 
 # Anchored to the project root, like core.config's env files: running from another directory must not
 # write a second .env.local that the app never reads (audit config#0).
-MODEL_JSON = PROJECT_ROOT / "authz" / "model.json"
 ENV_LOCAL = PROJECT_ROOT / ".env.local"
 SAMPLE_DATA = PROJECT_ROOT / "sample_data"
 
@@ -39,8 +40,8 @@ SAMPLE_DATA = PROJECT_ROOT / "sample_data"
 @app.callback()
 def _root(ctx: typer.Context) -> None:
     """Need-to-Know RAG operations."""
-    # `demo` builds its own settings: plain ones default to prod, which rejects a configured dev key.
-    if ctx.invoked_subcommand != "demo":
+    # `demo` and `company` build their own settings: plain ones default to prod, which rejects a configured dev key.
+    if ctx.invoked_subcommand not in ("demo", "company"):
         configure_logging(get_settings().log_level)
 
 
@@ -73,20 +74,6 @@ def write_env_local(values: dict[str, str], path: Path = ENV_LOCAL) -> None:
     kept = [ln for ln in lines if ln.split("=", 1)[0].strip() not in values]
     kept += [f"{k}={v}" for k, v in values.items()]
     path.write_text("\n".join(kept) + "\n", encoding="utf-8")
-
-
-def init_authz_store(settings: Settings, *, name: str = "nkrag") -> tuple[str, str]:
-    """Create (or reuse) an OpenFGA store and upload authz/model.json. Returns (store_id, model_id)."""
-    model = json.loads(MODEL_JSON.read_text(encoding="utf-8"))
-    with httpx.Client(base_url=settings.openfga_api_url, timeout=10) as http:
-        store_id = settings.openfga_store_id
-        if not store_id or http.get(f"/stores/{store_id}").status_code != 200:
-            resp = http.post("/stores", json={"name": name})
-            resp.raise_for_status()
-            store_id = resp.json()["id"]
-        resp = http.post(f"/stores/{store_id}/authorization-models", json=model)
-        resp.raise_for_status()
-        return store_id, resp.json()["authorization_model_id"]
 
 
 @app.command("init-authz")
@@ -511,56 +498,63 @@ def serve(host: str = "127.0.0.1", port: int = 8000) -> None:
 
 
 async def _demo(settings: Settings, port: int, open_browser: bool) -> None:
-    """Check the stack first, so a failure is one line and not a traceback from the server's startup."""
+    """Open the sample first, so a failure is one line and not a traceback from the server's startup."""
+    import httpx
     import psycopg
     import uvicorn
 
-    from api.demo import DemoRefused, check_sample_only, create_demo_app
+    from api.companies import LoadFailed
+    from api.demo import DemoRefused, create_demo_app
     from core.authz import AuthzUnavailable
-    from core.services import open_services
+    from core.company_stack import CompanyStackError, CompanyStacks
+    from core.embedding import build_embedder
+    from core.llm import build_llm
 
     url = f"http://127.0.0.1:{port}/demo"
     started = False
+    llm = None
     # The pool logs every failed connection attempt; the one line below says enough.
     logging.getLogger("psycopg.pool").setLevel(logging.ERROR)
     try:
-        async with open_services(settings) as services:
-            await services.store.ping()
-            await services.authz.ping()
-            await check_sample_only(services)
-            app_ = create_demo_app(settings, services)
+        llm = build_llm(settings)
+        embedder = build_embedder(settings)
+        app_ = create_demo_app(settings, CompanyStacks(settings, embedder=embedder, llm=llm), llm)
+        host = app_.state.host
+        try:
+            await host.start()
             server = uvicorn.Server(uvicorn.Config(app_, host="127.0.0.1", port=port, log_level="warning"))
             started = True
             serving = asyncio.ensure_future(server.serve())
             while not (server.started or serving.done()):  # noqa: ASYNC110 (uvicorn has no started event)
                 await asyncio.sleep(0.05)
             if server.started:
-                model = getattr(services.llm, "model", None)
-                provider = str(getattr(services.llm, "name", "unknown"))
+                model = getattr(llm, "model", None)
+                provider = str(getattr(llm, "name", "unknown"))
                 answers = "stub (quoted passages, no model)" if provider == "stub" else f"{provider} ({model})"
                 typer.echo(f"Demo: {url}\nAnswers: {answers}\nPress Ctrl+C to stop.")
                 if open_browser:
                     webbrowser.open(url)
             await serving
-    except DemoRefused as exc:
+        finally:
+            await host.close()
+    except (DemoRefused, LoadFailed, CompanyStackError) as exc:
         raise _fail(str(exc)) from None
     except Exception as exc:
         if started:
             raise
-        if not isinstance(exc, (AuthzUnavailable, psycopg.Error)):
+        if not isinstance(exc, (AuthzUnavailable, psycopg.Error, httpx.HTTPError)):
             raise _fail(f"The demo could not start ({type(exc).__name__}).") from None
         raise _fail(
-            f"Cannot reach the stack ({type(exc).__name__}). Start it (scripts\\demo.ps1 on Windows), "
-            "then run `nkrag seed`."
+            f"Cannot reach the stack ({type(exc).__name__}). Start it (scripts\\demo.ps1 on Windows), then try again."
         ) from None
+    finally:
+        aclose = getattr(llm, "aclose", None)
+        if aclose is not None:
+            await aclose()
 
 
-@app.command()
-def demo(
-    port: int = typer.Option(8000, min=1, max=65535, help="Port on 127.0.0.1"),
-    open_browser: bool = typer.Option(False, "--open", help="Open the page in the default browser"),
-) -> None:
-    """Serve the local demo page on the sample company (127.0.0.1 only)."""
+def _demo_settings_or_fail() -> Settings:
+    """The settings of `demo` and `company`, or a clean exit 1."""
     from api.demo import DemoRefused, demo_settings
     from cli.llm_tools import settings_error_lines
 
@@ -571,8 +565,16 @@ def demo(
     except ValidationError as exc:
         raise _fail("\n".join(settings_error_lines(exc))) from None
     configure_logging(settings.log_level)
-    if not settings.openfga_store_id or not settings.openfga_authorization_model_id:
-        raise _fail("OPENFGA_STORE_ID and OPENFGA_AUTHORIZATION_MODEL_ID must be set (run `nkrag seed` first)")
+    return settings
+
+
+@app.command()
+def demo(
+    port: int = typer.Option(8000, min=1, max=65535, help="Port on 127.0.0.1"),
+    open_browser: bool = typer.Option(False, "--open", help="Open the page in the default browser"),
+) -> None:
+    """Serve the local demo page on the sample company and the company folders (127.0.0.1 only)."""
+    settings = _demo_settings_or_fail()
     with socket.socket() as probe:
         try:
             probe.bind(("127.0.0.1", port))
@@ -580,6 +582,111 @@ def demo(
             raise _fail(f"Port {port} is in use; choose another with --port.") from None
     with contextlib.suppress(KeyboardInterrupt):
         run(_demo(settings, port, open_browser))
+
+
+@company_app.command("list")
+def company_list() -> None:
+    """The bundled sample, the company folders, and which of them have stored data."""
+    from cli.llm_tools import use_utf8_output
+    from core.companies import companies_dir, list_companies
+    from core.company_stack import CompanyStacks
+
+    use_utf8_output()
+    settings = _demo_settings_or_fail()
+    stored: set[str] = set()
+    try:
+        stored = run(CompanyStacks(settings).stored_slugs())
+    except Exception as exc:
+        typer.echo(f"Stored data is not shown: the database cannot be reached ({type(exc).__name__}).", err=True)
+    seen: set[str] = set()
+    try:
+        companies = list_companies(companies_dir(settings))
+    except OSError:
+        raise _fail("The companies folder cannot be read.") from None
+    for company in companies:
+        owner = company.slug not in seen
+        seen.add(company.slug)
+        line = f"{company.slug or '-'}  {company.name}"
+        if owner and company.slug in stored:
+            line += "  [stored data]"
+        if company.problem:
+            line += f"  problem: {company.problem}"
+        typer.echo(line)
+    for slug in sorted(stored - seen):
+        typer.echo(f"{slug}  [stored data, folder gone]")
+
+
+@company_app.command("check")
+def company_check(target: str = typer.Argument(..., help="A company's slug, or a folder")) -> None:
+    """Show who would be able to open what, without any database. Exit 1 when there are problems."""
+    from cli.llm_tools import use_utf8_output
+    from core.companies import Company, check, companies_dir, find_company, list_companies, slugify
+
+    use_utf8_output()
+    settings = _demo_settings_or_fail()
+    try:
+        company = find_company(list_companies(companies_dir(settings)), target)
+    except OSError:
+        raise _fail("The companies folder cannot be read.") from None
+    if company is None:
+        folder = Path(target).resolve()
+        if not folder.is_dir():
+            raise _fail(f"No company or folder is called {target!r}.")
+        # Listed from its parent, so company.yaml and name clashes are reported as the page reports them.
+        siblings: list[Company] = []
+        with contextlib.suppress(OSError):
+            siblings = list_companies(folder.parent)
+        listed = (c for c in siblings if c.root.resolve() == folder)
+        company = next(listed, Company(slugify(folder.name), folder.name, folder))
+    report = run(check(company, max_document_bytes=settings.max_document_bytes)).report
+
+    titles = {d.id: d.title for d in report.documents}
+    typer.echo(f"{report.name}: {len(report.people)} people, {len(report.documents)} documents")
+    for heading, lines in (
+        ("Problems", report.problems),
+        ("Warnings", report.warnings),
+        ("Everyone can open", [titles[d] for d in report.everyone]),
+        ("Nobody can open", [titles[d] for d in report.nobody]),
+    ):
+        if lines:
+            typer.echo(f"{heading}:")
+            for line in lines:
+                typer.echo(f"  {line}")
+    if report.people:
+        typer.echo("Who can open what:")
+    for person in report.people:
+        opens = [titles[a.document_id] for a in report.access if a.user_id == person.id]
+        notes = ["admin"] if person.admin else []
+        notes += person.groups
+        label = f"{person.id} ({', '.join(notes)})" if notes else person.id
+        typer.echo(f"  {label}: {', '.join(opens) or 'nothing'}")
+    if not report.can_load:
+        raise typer.Exit(1)
+
+
+@company_app.command("delete")
+def company_delete(
+    slug: str = typer.Argument(..., help="The company's slug, as `company list` shows it"),
+    yes: bool = typer.Option(False, "--yes", help="Required: delete without asking"),
+) -> None:
+    """Delete a company's database and OpenFGA store. Its folder is never touched."""
+    from core.companies import valid_slug
+    from core.company_stack import CompanyStacks
+
+    settings = _demo_settings_or_fail()
+    if not valid_slug(slug):
+        raise _fail("That is not a company slug (see `nkrag company list`).")
+    if not yes:
+        raise _fail(f"This deletes the database and the permissions of {slug}; add --yes to do it.")
+    stacks = CompanyStacks(settings)
+    try:
+        stored = slug in run(stacks.stored_slugs())
+        run(stacks.delete(slug))
+    except Exception as exc:
+        raise _fail(
+            f"The data could not be deleted ({type(exc).__name__}). Start the stack and run it again."
+        ) from None
+    typer.echo(f"Deleted the stored data of {slug}." if stored else f"Nothing was stored for {slug}.")
 
 
 @app.command()

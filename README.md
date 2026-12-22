@@ -169,22 +169,50 @@ Other targets: `make test` (unit, invariant and API tests, no services), `make t
 
 ### See it in the browser
 
-A local page shows the permission model on the sample company. One question is asked for all five sample users, each
-with their own token, and a key cabinet shows which of them can open which document. Take a key away, or remove someone
-from a group, and ask again. On Windows, from a checkout outside OneDrive:
+A local page shows the permission model. One question is asked for every person of a company, each with their own token,
+and a key cabinet shows which of them can open which document. Take a key away, or remove someone from a group, and ask
+again. On Windows, from the project folder:
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts\demo.ps1
 ```
 
-The script runs `dev_stack.ps1 up` (which seeds the sample data and rewrites `.env.local`), starts the demo and opens the
-browser. When the stack is already up, `uv run nkrag demo` is enough.
+The script runs `dev_stack.ps1 up` (which seeds the sample data for the application and rewrites `.env.local`), starts the
+demo and opens the browser. When the stack is already up, `uv run nkrag demo` is enough. The demo does not read the seeded
+data: it opens the bundled sample into a database of its own.
 
 ![The demo page: a key cabinet of documents and people, next to each person's answer](docs/img/demo.png)
 
-It is a local demo, not a product UI. It listens on 127.0.0.1 only, runs only on the bundled sample company, signs in as
-any sample user with no password, and is not part of `nkrag serve`. The cabinet is the presenter's view: the people in it
-are never told what was withheld.
+**Several companies.** The page has a company menu: the bundled sample, an invented theatre, and every other folder in
+`companies/`. To add one, make a folder with the documents and an `acl.yaml` that says who may open them:
+
+```
+companies/corner-bakery/
+  acl.yaml
+  docs/opening-hours.md
+  docs/rota.md
+```
+
+```yaml
+users: [maya, tom]
+admins: [maya]          # may manage keys; being admin opens no documents
+groups:
+  bakers: ["user:tom"]
+documents:
+  opening-hours.md: { viewers: ["user:*"] }       # everyone
+  rota.md: { viewers: ["group:bakers"] }          # one group
+```
+
+A document with no rule opens for nobody. Choosing the company shows who would get access to what before anything is loaded (`uv run nkrag company check
+corner-bakery` prints the same, with no database). Each opened company has its own database and OpenFGA store, and the
+page or `uv run nkrag company delete` removes them; your folder stays. [companies/README.md](companies/README.md) has the
+full format.
+
+![The check before a company is opened: the keys as they would hang, and what nobody can open](docs/img/demo-check.png)
+
+It is a local demo, not a product UI. It listens on 127.0.0.1 only, signs in as any user of a company with no password,
+lets anyone on this computer load or delete a company, and is not part of `nkrag serve`. The cabinet is the presenter's
+view: the people in it are never told what was withheld.
 
 ### Local LLM (free, no key)
 

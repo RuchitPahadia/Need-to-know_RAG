@@ -79,7 +79,8 @@ target (≥ 50 chunks/s) has no committed measurement. There is no model card fi
 
 ## Week 6: Minimal web UI and polish
 **Milestone:** a demo-able product with production hygiene.
-- **Done (2026-12-22):** minimal web UI: persona switcher (dev tokens), ask box, answer + citations, admin revoke button with a live "next query" demo. Built as a local demo page (`nkrag demo`, [spec](plans/demo-ui.md)) that asks all five sample users at once in place of a switcher.
+- **Done (2026-12-22):** minimal web UI: persona switcher (dev tokens), ask box, answer + citations, admin revoke button with a live "next query" demo. Built as a local demo page (`nkrag demo`, [spec](plans/demo-ui.md)) that asks all of a company's people at once in place of a switcher.
+- **Done (2026-12-23):** several companies in the demo, one folder each, checked before they are loaded ([plan](plans/companies.md), [ADR-0016](adr/0016-one-database-and-store-per-company.md)).
 - Redis-backed rate limiting (ported from Drive_Orchestrator), `/metrics` (Prometheus), request tracing.
 - Scale test: 50k chunks / 2k docs; NFR-1 latency; ListObjects behaviour at 5k viewable docs; tune `ef_search`.
 - Containerise API + worker; image digest pinning; dependency audit.
@@ -93,4 +94,5 @@ target (≥ 50 chunks/s) has no committed measurement. There is no model card fi
 - Multi-turn chat with per-turn re-authorization (THREAT_MODEL T9).
 - Hybrid retrieval (BM25 + vectors) and a reranker, evaluated under filtering.
 - SharePoint / Confluence sources.
-- Multi-tenant isolation (per-tenant OpenFGA stores + row-level security).
+- Multi-tenant isolation in the product. The local demo uses one database and one OpenFGA store per company
+  ([ADR-0016](adr/0016-one-database-and-store-per-company.md), which says when to move to a shared one).

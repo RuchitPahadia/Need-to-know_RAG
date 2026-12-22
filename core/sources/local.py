@@ -45,6 +45,7 @@ _TITLE_RE = re.compile(r"^#\s+(.+)$", re.MULTILINE)
 _TOP_LEVEL = {"users", "admins", "groups", "folders", "documents"}
 _SPEC_KEYS = {"viewers", "owners", "title"}
 DEFAULT_MAX_DOCUMENT_BYTES = 20 * 1024 * 1024
+MAX_NAMED_FILES = 5  # in one warning
 
 
 class _StrictLoader(yaml.SafeLoader):
@@ -178,7 +179,9 @@ class LocalFolderSource:
         try:
             raw = yaml.load(text, Loader=_StrictLoader) or {}  # noqa: S506 (SafeLoader subclass)
         except yaml.YAMLError as exc:
-            raise AclValidationError(f"{self.acl_path.name} is not valid YAML: {type(exc).__name__}") from exc
+            where = _place(exc)
+            message = f"{self.acl_path.name} is not valid YAML{where}"
+            raise AclValidationError(message) from exc
         if not isinstance(raw, dict):
             raise AclValidationError("acl.yaml must be a mapping")
         return raw
@@ -187,6 +190,7 @@ class LocalFolderSource:
         """Regular files under docs/, never following symlinks or junctions (THREAT_MODEL T13)."""
         root = self.docs_dir.resolve()
         found: dict[str, datetime] = {}
+        unsupported: list[str] = []
         for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
             keep = []
             for d in sorted(dirnames):
@@ -199,7 +203,12 @@ class LocalFolderSource:
             for f in sorted(filenames):
                 full = os.path.join(dirpath, f)
                 rel = _rel(root, full)
-                if Path(f).suffix.lower() not in SUPPORTED_MIME:
+                suffix = Path(f).suffix.lower()
+                if not _encodable(rel):  # it cannot be stored, shown or hashed
+                    b.warn(f"skipped {rel!r}: the name is not valid text")
+                    continue
+                if suffix not in SUPPORTED_MIME:
+                    unsupported.append(rel)
                     continue
                 if os.path.islink(full):
                     b.warn(f"skipped symlink {rel!r}")
@@ -208,6 +217,11 @@ class LocalFolderSource:
                     b.warn(f"skipped {rel!r}: resolves outside the document root")
                     continue
                 found[rel] = datetime.fromtimestamp(os.stat(full).st_mtime, tz=UTC)
+        if unsupported:
+            more = len(unsupported) - MAX_NAMED_FILES
+            names = ", ".join(repr(name) for name in sorted(unsupported)[:MAX_NAMED_FILES])
+            names += f" and {more} more" if more > 0 else ""
+            b.warn(f"skipped, because only {', '.join(SUPPORTED_MIME)} files are loaded: {names}")
         return found
 
     def fetch(self, entry: SourceEntry) -> SourceDocument:
@@ -223,6 +237,7 @@ class LocalFolderSource:
         mime = mime_for(ref.source_doc_id)
         # NUL is not storable in Postgres text (audit postgres-store#2); titles are capped for display.
         title = (entry.title or _title(path, data, mime)).replace("\x00", "")[:300] or path.name
+        title = title.encode("utf-8", "replace").decode("utf-8")  # YAML accepts a lone surrogate, Postgres does not
         return SourceDocument(ref=ref, title=title, mime_type=mime, data=data, acl=entry.acl)
 
     def changes_since(self, cursor: str | None) -> tuple[Sequence[SourceDocumentRef], str]:
@@ -236,6 +251,26 @@ def folder_object(path: str) -> str:
     and for paths differing only in case, merging the two folders' grants (audit sources-parsing#1)."""
     digest = hashlib.sha256(path.encode("utf-8")).hexdigest()[:32]
     return f"folder:local.{digest}"
+
+
+def _place(exc: yaml.YAMLError) -> str:
+    """Where the parser stopped, without quoting the file. An unclosed bracket is noticed later than it opened."""
+    mark = getattr(exc, "problem_mark", None)
+    if mark is None:
+        return ""
+    where = f" at line {mark.line + 1}, column {mark.column + 1}"
+    start = getattr(exc, "context_mark", None)
+    if start is not None and start.line != mark.line:
+        where += f" (in the part that started at line {start.line + 1})"
+    return where
+
+
+def _encodable(text: str) -> bool:
+    try:
+        text.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return True
 
 
 def _rel(root: Path, full: str) -> str:

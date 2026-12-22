@@ -1,7 +1,41 @@
 # Status
 
-_Last updated: 2026-12-22, after Phase 5, the last phase of `docs/plans/free-local-stack.md` (the optional Gemini judge
+_Last updated: 2026-12-23. Before that, Phase 5, the last phase of `docs/plans/free-local-stack.md` (the optional Gemini judge
 lane, P3-S, is deferred and not built). Weeks 1–2 of `docs/ROADMAP.md` are done. The demo page from week 6 (below) was added afterwards._
+
+## Demo page: several companies, one folder each (2026-12-23)
+
+`nkrag demo` lists the bundled sample and every folder in `companies/` ([plan](plans/companies.md),
+[ADR-0016](adr/0016-one-database-and-store-per-company.md)).
+- **What was built.** A company is a folder (`acl.yaml`, `docs/`, optional `company.yaml`); a second, invented one is
+  bundled. The page has a company menu, shows before loading who could open what, shows what an edit would change, and can
+  delete what it stored. Each company has its own Postgres database and OpenFGA store. New: `nkrag company list`, `check`
+  and `delete`. The demo no longer opens the application's database or store.
+- **Gates:** ruff, format and mypy clean; `pytest` 1263 passed, 1 skipped.
+- **Integration:** `pytest -m integration` 16 passed on the Windows dev stack (real Postgres and OpenFGA), with its own test
+  database, on the same code.
+- **Browser:** headless Chrome on the same stack and code, stub provider: the sample, the theatre and a dropped-in folder;
+  open, take a key, put it back, edit, check, load, delete; an edit between check and load; two folders of one slug; a
+  folder gone; switching while replies are on the way; a stopped server; 360 px. No unexpected console, CSP or network
+  entry. The driver is not part of the repo. The 12-person, 59-document evaluation corpus was opened, edited and
+  reloaded as a company too.
+- **Reviews:** three rounds of agent review, including attack scripts in memory and on real Postgres and OpenFGA, and
+  newcomer runs in headless Chrome. All blockers and majors were fixed and have tests or a browser check: stored text served
+  after it had left the folder, edits that could not be loaded, a folder that came back and could only be deleted. Some
+  minor findings were left; the ones that matter are under the limits.
+- **Not checked:** the page with a local model; any browser other than Chrome; a real screen reader; a phone or touch; a
+  hard kill in the middle of a reload of changed content; two demo processes on one namespace.
+- **Known limits:**
+  - The check of a closed company still draws keys that were taken away, because it does not read the database; a sentence
+    says they stay away.
+  - After a failed load of an open company, edited documents stay hidden until a load succeeds. The page says so, but the
+    next check lists them as new documents.
+  - A key's panel offers to remove the person from every group, related to the document or not.
+  - Arrow keys on the closed company menu switch company at once.
+  - A company can have at most 25 people and 250 documents.
+- **Other limits:** check, load and delete need no token, so any local process can use them. A folder replaced by another
+  of the same slug reuses the stored data, so a token for a user id and that company's revocations carry over. Every open
+  company holds up to 6 database connections.
 
 ## Demo page: the minimal web UI (2026-12-22)
 
@@ -17,7 +51,7 @@ users, a board of who can open what, revoke, group removal and reset. `nkrag ser
 - **Not checked:** the page with the local model; any browser other than Chrome; a screen reader.
 - **Known limits:** stub passages arrive with whitespace collapsed, so a section heading runs into its first sentence. If
   a reset fails part way and the page is then reloaded, **Put all keys back** can be disabled while keys are still missing;
-  `nkrag seed` restores them.
+  **Check for changes** and then **Load these changes** restores them.
 
 ## Phase 5: small fixes, docs sweep, ablations, final (2026-12-22)
 

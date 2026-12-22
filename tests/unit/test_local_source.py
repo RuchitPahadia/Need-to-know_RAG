@@ -214,3 +214,19 @@ def test_nul_bytes_never_reach_the_store(tmp_path: Path) -> None:
     doc = src.fetch(src.snapshot().entries["nul.md"])
     assert "\x00" not in doc.title
     assert all("\x00" not in c.text for c in chunk_text(parse(doc.data, doc.mime_type), 60, 10))
+
+
+@pytest.mark.parametrize(
+    ("extra", "tail"),
+    [((), "'README', 'b.docx', 'sub/c.DOCX'"), (("d1", "d2", "d3"), "'README', 'b.docx', 'd1', 'd2', 'd3' and 1 more")],
+)
+def test_files_of_an_unsupported_type_are_named_in_one_warning(
+    tmp_path: Path, extra: tuple[str, ...], tail: str
+) -> None:
+    (tmp_path / "docs" / "sub").mkdir(parents=True)
+    for name in ("a.md", "b.docx", "sub/c.DOCX", "README", *extra):
+        (tmp_path / "docs" / name).write_text("x", encoding="utf-8")
+    (tmp_path / "acl.yaml").write_text("users: [a]\n", encoding="utf-8")
+    snap = LocalFolderSource(tmp_path).snapshot()
+    assert list(snap.entries) == ["a.md"]
+    assert snap.warnings == (f"skipped, because only .txt, .md, .markdown, .pdf files are loaded: {tail}",)
