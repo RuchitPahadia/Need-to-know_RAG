@@ -96,7 +96,7 @@ questions; Enter asks.
 - Stub answers are raw passages. `tidy()` drops the "Relevant passages..." line, `[S1]` marks, heading marks and table
   rules, and puts table rows on their own lines. It changes the display only: each answer has a "What the API returned" disclosure
   with the untouched JSON.
-- Each answer names its source above the passage. Long answers are cut at about 150 characters with a "Show all" button, so
+- Each answer names its source above the passage. Long answers are cut at about 180 characters with a "Show all" button, so
   that the third person's source and salary row show without scrolling at 1440x900 and 1100x800. A passage with
   `injection_flag` is not cut: planted orders can push the real sentence past the cut.
 - `injection_flag` on a citation shows "This document contains text that tries to give the assistant orders."

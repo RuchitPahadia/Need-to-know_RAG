@@ -3,7 +3,7 @@
 // Text from the server only ever reaches the page through textContent.
 
 const ADMIN = "sam";
-const CUT_AT = 150; // short enough that the third person's source shows without scrolling
+const CUT_AT = 180; // keeps the FAQ's "Exact band figures are confidential", and the third person's source on screen
 const STUB_HEADER = /^Relevant passages from documents you can access:\s*/;
 const SVG_NS = "http://www.w3.org/2000/svg";
 
@@ -68,7 +68,9 @@ function shorten(text) {
   if (text.length <= CUT_AT) return text;
   const head = text.slice(0, CUT_AT);
   const at = Math.max(head.lastIndexOf(" "), head.lastIndexOf("\n"));
-  return `${head.slice(0, at > 0 ? at : CUT_AT).trimEnd()} …`;
+  const words = head.slice(0, at > 0 ? at : CUT_AT).trimEnd();
+  // One word of a new line says nothing: end on the line before.
+  return `${words.replace(/\n\S{0,12}$/, "")} …`;
 }
 
 const nameOf = (id) => id.charAt(0).toUpperCase() + id.slice(1);
@@ -431,6 +433,7 @@ function showAnswer(id) {
   };
   const button = el("button", { type: "button", text: `Show ${nameOf(id)}'s answer`, click: show });
   byId("report").append(el("div", { class: "actions" }, button));
+  byId("report").scrollIntoView({ block: "nearest" });
 }
 
 function takeAway(person, documentId, path, body) {

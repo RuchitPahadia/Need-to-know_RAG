@@ -7,7 +7,7 @@ lane, P3-S, is deferred and not built). Weeks 1–2 of `docs/ROADMAP.md` are don
 
 `nkrag demo` serves a local page on top of the real app ([spec](plans/demo-ui.md)): one question for all five sample
 users, a board of who can open what, revoke, group removal and reset. `nkrag serve` does not mount it.
-- **Gates:** `pytest` 1135 passed, 1 skipped (integration tests not run); mypy, ruff and format clean.
+- **Gates:** `pytest` 1136 passed, 1 skipped; `pytest -m integration` 13 passed; mypy, ruff and format clean.
 - **Checked in headless Chrome on the Windows dev stack, stub provider:** no console, CSP or MIME entry; the sources of
   the five offered questions were all documents the board allows for that person; taking Farah's key and removing Hana
   from hr removed the keys the board reported, and reset restored the original board; no sideways scroll at 360 px. The
