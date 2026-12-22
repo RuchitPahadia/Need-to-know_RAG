@@ -1,0 +1,163 @@
+# Any company in the demo: one folder each, checked before it opens
+
+`nkrag demo` can hold several companies. A company is a folder. The page has a company menu, shows who would get access to
+what before anything is loaded, and can delete what it stored. Core retrieval, revocation and the API routes do not change.
+
+Out of scope here: spreadsheet templates, zip upload, choosing people to compare, generated companies, real connectors.
+
+## 1. A company is a folder
+
+```
+companies/<folder>/
+  acl.yaml        people, admins, groups, folders, documents (unchanged format: core/sources/local.py)
+  docs/**         .md, .txt, .pdf
+  company.yaml    optional: name, and questions to offer
+```
+
+```yaml
+name: Marlow Street Theatre
+questions:
+  - { label: Next season, question: "Which play opens the next season?" }
+```
+
+- The bundled sample stays in `sample_data/` and is always listed first, with the slug `brackenfold`. Other companies are the
+  direct sub-folders of `COMPANIES_DIR` (new setting, default `companies`, relative to the project root). Names that start
+  with `.` or `_`, plain files, and links or junctions are skipped.
+- The slug is the folder name in lower case with every run of other characters turned into `-`, at most 40 characters:
+  `[a-z0-9]+(-[a-z0-9]+)*`. Two folders with the same slug, or an empty slug, are listed with a problem and cannot be opened.
+- `company.yaml` is display text only. It never affects access. A bad or oversized file (over 64 KB), a name over 80 characters, a
+  label over 40, a question over `MAX_QUESTION_CHARS`, or more than 8 questions gives a warning and is ignored. Without a name the page uses the
+  folder name.
+- `.gitignore`: `companies/*`, except `companies/README.md` and the bundled second company. A dropped-in company is never committed.
+
+## 2. Isolation
+
+Each company has its own Postgres database and its own OpenFGA store, and the server picks both from the URL path. No
+company id is added to tables, tuples or queries, so there is no filter to forget.
+
+| Thing | Value |
+|---|---|
+| Database | `nkrag_co_<slug, "-" as "_">` on the server of `DATABASE_URL` (only the database name in the URL is replaced) |
+| OpenFGA store | named `nkrag-company-<slug>`; found by exact name, otherwise created; `authz/model.json` is uploaded on every open |
+| Token audience | `nkrag-demo:<slug>:<store id>`, so a token works for one company, and stops working when its data is deleted |
+| Requests | `/c/<slug>/...` is the normal `create_app(services=..., settings=...)` of that company, plus `/board` and `/reset` |
+
+- The demo no longer opens the application's own database or store, so it cannot show or change anything loaded by
+  `nkrag seed` or `sync`. `check_sample_only` and its tests go away. `nkrag demo` no longer needs `OPENFGA_STORE_ID`.
+- The embedder and the LLM client are shared by all companies (memory, and one model slot). They keep no company text.
+- A database is only created or dropped if its name is the prefix plus a valid slug. The prefix is a constructor argument:
+  integration tests use `nkrag_test_co_` and never touch a user's companies.
+- An in-memory OpenFGA forgets everything on restart. Opening a company always runs the normal sync, which writes every grant
+  back except the revoked ones, because revocations are kept in Postgres.
+
+## 3. Check before opening
+
+`check(folder)` reads the folder and answers without any database: who would be able to open what. It builds the tuples with
+`core.acl` and asks `InMemoryAuthz`, the double that is tested against the real model. No parallel access logic is written.
+
+Problems block opening. Warnings do not.
+
+- **Problems:** `acl.yaml` missing or malformed, `docs/` missing, no people, no documents, no admin, more than 25 people or 250
+  documents (the page cannot show more yet), a slug clash.
+- **Warnings:** everything the loader already reports; files of an unsupported type (counted by extension; the loader skips them
+  silently today, so the loader gets this warning); files over `MAX_DOCUMENT_BYTES`; problems in `company.yaml`.
+- **Lists to look at:** documents everyone can open (`user:*`, directly or through a folder) and documents nobody can open. A document with
+  no rule is one nobody can open.
+- **Changes:** when the company is open, the difference between what the live check says now and what it would say after loading the
+  folder with the current revocations kept: people and documents added or removed, and each person's gained and lost documents.
+- **Fingerprint:** a hash of everything the check used (principals, each document's path, size, modified time, title and access). Opening
+  needs the fingerprint of the check that was shown. The source used by the sync recomputes it on every read and refuses a
+  folder that changed (`FolderChanged`, a `SourceUnavailable`), so what is loaded is what was checked. `reset` uses the same
+  source, so "Put all keys back" never loads an unchecked edit.
+
+## 4. Backend contract
+
+Modules: `core/access_view.py` (people, documents, access and `via` from any `AuthzClient` plus document records; used by the board and by
+the check), `core/companies.py` (listing, `company.yaml`, fingerprint, checked source, check), `core/authz_setup.py`
+(`init_authz_store`, moved from `cli.main`, which keeps importing it; find and delete a store), `core/company_stack.py` (create,
+migrate and drop a database; store; `Services`), `api/companies.py` (`CompanyHost` and its routes), `api/demo.py` (settings, page, app).
+`core.services.open_services` gains optional `embedder`, `llm` and `pool_max_size`; what is passed in is not closed.
+
+| Route | Returns |
+|---|---|
+| `GET /`, `/demo`, `/demo/style.css`, `/demo/app.js` | as before |
+| `GET /companies` | `{provider, model, companies: [Item]}`; the folder is listed again on every call |
+| `GET /companies/{slug}/check` | `Check` |
+| `POST /companies/{slug}/load` `{"fingerprint": "..."}` | 202 and the `Item`; loading runs in a background task |
+| `DELETE /companies/{slug}/data` | 200 and the `Item`, now closed |
+| `/c/{slug}/query`, `/documents/{id}`, `/admin/...`, `/dev/token` | the normal API of that company |
+| `GET /c/{slug}/board`, `POST /c/{slug}/reset` | as `/demo/board` and `/demo/reset` before (admins only); those two paths are gone |
+
+```json
+Item:  {"slug": "marlow-street-theatre", "name": "Marlow Street Theatre", "state": "closed",
+        "folder": true, "stored": false, "admin": null, "progress": null, "error": null,
+        "unread": [], "questions": [{"label": "Next season", "question": "..."}]}
+Check: {"slug": "...", "name": "...", "fingerprint": "...", "can_load": true, "problems": [], "warnings": [],
+        "people": [{"id": "ada", "admin": false, "groups": ["creative"]}],
+        "documents": [{"id": "<uuid>", "title": "...", "path": "..."}],
+        "access": [{"user_id": "ada", "document_id": "<uuid>", "via": ["group"]}],
+        "everyone": ["<uuid>"], "nobody": ["<uuid>"],
+        "changes": null}
+changes: {"people_added": [], "people_removed": [], "documents_added": ["title"], "documents_removed": ["title"],
+          "documents_edited": ["title"], "gained": [{"user_id": "ada", "title": "..."}], "lost": []}
+```
+
+- `state` is `closed`, `loading` or `open`. `progress` is `{"done": 3, "total": 9}` while loading. `admin` is set when open: the first
+  active admin in manifest order, whose token the page uses for the board. `error` is the last failed load in one safe sentence. `unread` lists documents that
+  could not be read (`{"path", "reason"}`); the rest of the company still opens, and `reset` does not count them as a failure.
+- `stored` without `folder` is a company whose folder is gone: it can only be deleted.
+- Errors: unknown slug 404; not open under `/c/` 404; load with problems 422; load while loading, or with another fingerprint, 409; delete
+  while loading 409. `detail` is one sentence the page can show.
+- Loading an open company applies the folder's changes and it stays open meanwhile; the sync keeps it at most as open as the source. If that fails, it
+  stays open and `reset` asks for a new check.
+- Delete: stop serving the company, close its pool, delete the OpenFGA store, then drop the database. The folder is never touched.
+  If a step fails, the answer is 500, the company stays closed and delete can be run again.
+- One lock per company, so load and delete never overlap.
+- At start the demo opens `brackenfold` before it prints the URL.
+- `TrustedHostMiddleware` and the request guard wrap the outer app, so they cover `/c/...` too. The strict CSP is unchanged.
+
+CLI, for a look without the page: `nkrag company list`, `nkrag company check <slug or folder>` (exit 1 when there are problems),
+`nkrag company delete <slug> --yes`. Like `demo`, they build their own settings.
+
+## 5. The page
+
+The look stays: same type, colours, cabinet, answer rows. New parts:
+
+1. **Company menu:** a labelled `<select>` on the headline's line, at the right from 1080 px, so the first screen keeps its height. The
+   address hash holds the slug, so a reload stays on the company. The list is read again when the window gets focus, so a folder that was just dropped
+   in appears.
+2. **Open company:** the page as it is today, for that company: headline and label use the number of people ("One question, six sets of keys"),
+   questions come from `company.yaml`, or, without any, from up to five document titles (`What does "{title}" say?`). The first question is asked on opening. A quiet button
+   **Check for changes** sits beside the menu.
+3. **Closed company:** the check. The cabinet shows the keys as they would hang, drawn but not clickable. Beside it, in place of the answers,
+   "Before you open {name}": the number of people and documents, then only the parts that have something to say: what must be fixed, warnings, what everyone can open,
+   what nobody can open. **Open this company** loads it, with "3 of 9 documents" while it runs.
+4. **Changes:** the same view for an open company, with "What changes" first: who gains and loses which document. **Load these changes** and
+   **Back**. Nothing to change is said in one sentence.
+5. **Delete stored data**, at the end of the check view, asks once more in place ("Delete it" and "Keep it"; no browser dialog) and says: "This deletes the database and the
+   permissions the demo made. The company folder stays."
+
+Switching stops the running round and clears tokens, answers, the board, the selection and the lost keys. The menu is disabled while an action runs.
+A late reply for the previous company is dropped. Names shorten to a readable form (`maria.lopez@x.com` is "Maria Lopez"); if two people would look the same, both keep the full
+id. More than about eight people make the cabinet scroll sideways inside its frame; the page itself never does. All rendering rules of
+[demo-ui.md](demo-ui.md) section 3 apply, to file names, titles, warnings and company names too.
+
+## 6. A second company
+
+`companies/marlow-street-theatre/`, hand-written and different in shape: 6 people, 9 or 10 short documents with an invented fact or two each, nested groups, a
+folder inside a folder that adds a group, an owner, one document for everyone, and one draft with no rule that nobody can open. Its admin is `nora`. It also has a
+`sam`, who is not an admin, because the same id in two companies is what isolation has to survive. Restricted documents carry canary strings, as in the sample.
+
+## 7. Acceptance
+
+1. With both companies open, for every person, both ways: a token of one company gets 401 in the other; no answer, citation, board, check or error of one contains a
+   canary, title or id of the other. `sam` is an admin in one and gets 403 on the other's board.
+2. The check's access equals a hand-written oracle for both companies, and equals the live board after opening.
+3. An edit after the check makes `load` answer 409 and change nothing; an edit after opening makes `reset` answer 409 and change nothing.
+4. A document without a rule is listed under "nobody" and nobody can open it. A malformed manifest cannot be opened, and one that breaks after opening changes nothing.
+5. Revoke, close the process, open again with a new OpenFGA store: the revocation still holds, every other grant is back.
+6. Delete removes the database and the store, leaves the folder, leaves the other company working, and old tokens get 401 after opening again.
+7. Integration test for 1, 5 and 6 on the real Postgres and OpenFGA, with its own prefix.
+8. In Chrome: open the theatre from the menu, ask, take a key, put it back, edit the manifest, see the change, load it, delete the data, go back to the
+   sample. No console or CSP message, no sideways page scroll at 360 px, and the sample's first screen at 1440x900 still shows Farah's salary row.
+9. The four gates pass.
