@@ -23,6 +23,9 @@ lane, P3-S, is deferred and not built). Weeks 1–2 of `docs/ROADMAP.md` are don
   newcomer runs in headless Chrome. All blockers and majors were fixed and have tests or a browser check: stored text served
   after it had left the folder, edits that could not be loaded, a folder that came back and could only be deleted. Some
   minor findings were left; the ones that matter are under the limits.
+  The fixes for round 3 (`60d965e`) have tests and browser checks, but no reviewer has seen them.
+- **From the main checkout:** `scripts/demo.ps1` from a stopped stack (empty OpenFGA, existing company database) was ready in
+  16 s; a new folder dropped into `companies/` was checked, opened, asked and deleted on that page.
 - **Not checked:** the page with a local model; any browser other than Chrome; a real screen reader; a phone or touch; a
   hard kill in the middle of a reload of changed content; two demo processes on one namespace.
 - **Known limits:**
