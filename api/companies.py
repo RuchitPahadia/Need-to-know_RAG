@@ -229,9 +229,9 @@ class CompanyHost:
     async def listing(self) -> Listing:
         companies = await self._companies()
         stored = await self._stored()
-        for slug, entry in list(self._entries.items()):
-            if not entry.lock.locked():
-                await self._retire_if_replaced(entry, find_company(companies, slug))
+        for slug, known in list(self._entries.items()):
+            if not known.lock.locked():
+                await self._retire_if_replaced(known, find_company(companies, slug))
         items: list[Item] = []
         seen: set[str] = set()
         for company in companies:
