@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
@@ -21,6 +22,7 @@ from core.services import Services, open_services
 log = get_logger(__name__)
 
 LLM_RETRY_AFTER_S = 5
+LLM_STARTUP_CHECK_TIMEOUT_S = 3.0
 
 
 async def _log_llm_startup(services: Services) -> None:
@@ -31,7 +33,7 @@ async def _log_llm_startup(services: Services) -> None:
         check = getattr(services.llm, "check", None)
         if check is None:
             return
-        result = await check()
+        result = await asyncio.wait_for(check(), LLM_STARTUP_CHECK_TIMEOUT_S)
         log.info("llm_check", model=result.model, available=result.model_available)
         for warning in result.warnings:
             log.warning("llm_check_warning", message=warning)

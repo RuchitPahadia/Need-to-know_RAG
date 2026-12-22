@@ -98,6 +98,13 @@ def test_query_response_is_unchanged() -> None:
     ]
 
 
+@pytest.fixture
+def hermetic_alembic(monkeypatch: pytest.MonkeyPatch) -> None:
+    """migrations/env.py calls core.config.get_settings(), which would read a developer's .env.local: pin it."""
+    pinned = make_settings(database_url="postgresql://u:p@127.0.0.1:1/none")
+    monkeypatch.setattr("core.config.get_settings", lambda: pinned)
+
+
 def _migration_sql(direction: str, span: str) -> str:
     cfg = Config(str(ROOT / "alembic.ini"))
     cfg.set_main_option("script_location", str(ROOT / "migrations"))
@@ -107,6 +114,7 @@ def _migration_sql(direction: str, span: str) -> str:
     return buffer.getvalue()
 
 
+@pytest.mark.usefixtures("hermetic_alembic")
 def test_migration_0004_is_the_head_and_adds_then_drops_exactly_the_v2_columns() -> None:
     cfg = Config(str(ROOT / "alembic.ini"))
     cfg.set_main_option("script_location", str(ROOT / "migrations"))

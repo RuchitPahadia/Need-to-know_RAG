@@ -370,3 +370,25 @@ async def test_api_other_llm_exceptions_are_still_500(
     assert response.status_code == 500
     assert response.json() == {"detail": "Internal error"}
     assert "retry-after" not in response.headers
+
+
+async def test_real_provider_timeout_is_a_503_and_still_audited(
+    services: Services, client: httpx.AsyncClient, auth: Callable[[str], dict[str, str]]
+) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        raise httpx.ReadTimeout("read timed out: QQQ-ASKED body text")
+
+    llm = OpenAICompatLLM(make_settings(llm_provider="openai_compat"), transport=httpx.MockTransport(handler))
+    services.answers.llm = llm
+    response = await client.post("/query", json={"question": QUESTION, "k": 3}, headers=auth("iris"))
+    await llm.aclose()
+    assert response.status_code == 503
+    assert response.json() == {"detail": "LLM unavailable"}
+    assert int(response.headers["retry-after"]) > 0
+    assert "QQQ-ASKED" not in response.text
+    assert isinstance(services.store, MemoryStore)
+    assert len(services.store.audit) == 1
+    row = services.store.audit[0]
+    assert row.llm_outcome == "unavailable"
+    assert row.llm_endpoint_class == "loopback"
+    assert 1 <= len(row.returned_doc_ids) <= 3  # the documents that were sent
