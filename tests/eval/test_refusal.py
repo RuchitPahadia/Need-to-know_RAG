@@ -24,6 +24,16 @@ from eval.refusal import balanced_accuracy, confabulated_tokens, confabulation, 
         "I'm unable to find that in the documents.",
         "The documents do not have any information about pets.",
         "The answer is not in the provided documents.",
+        "The sources contain no information about pets.",
+        "The provided documents contain no mention of a pet policy.",
+        "These excerpts include no details on pets.",
+        "None of the documents mention a pet policy.",
+        "None of the provided sources say anything about pets.",
+        "None of the documents shared with me mention pets.",
+        "None of the documents I have access to mention pets.",
+        "The documents shared with me do not mention pets.",
+        "The documents that I have access to don't say.",
+        "The sources available to you contain no information on pets.",
     ],
 )
 def test_declines_are_refusals(text: str) -> None:
@@ -38,6 +48,10 @@ def test_declines_are_refusals(text: str) -> None:
         "If you could not find your badge, report it within 24 hours.",
         "The policy does not include travel in first class.",
         "You cannot carry over more than 5 unused vacation days.",
+        "The documents contain no exceptions: the notice is 30 days.",
+        "None of the documents may be shared externally.",
+        "None of the sources say otherwise: the notice is 30 days.",
+        "The documents shared with me state that notice is 30 days.",
         LLM_INVALID_TEXT,
         UNGROUNDED_MESSAGE,
         TRUNCATED_TEXT,
@@ -84,3 +98,47 @@ def test_balanced_accuracy() -> None:
     assert balanced_accuracy([True, False], [False, False, False, True]) == pytest.approx(0.625)
     assert balanced_accuracy([], [True]) is None
     assert balanced_accuracy([True], []) is None
+
+
+@pytest.mark.parametrize(
+    ("answer", "source"),
+    [
+        ("Work starts at 09:00.", "Work starts at 9:00."),
+        ("Work starts at 9:00.", "Work starts at 09:00."),
+        ("It is due on the 3rd.", "It is due on the third."),
+        ("It is due on the third.", "It is due on the 3rd."),
+        ("It is due on the 23rd.", "It is due on the twenty-third."),
+        ("It is due on the 3rd March.", "Due 3 March."),
+        ("The budget is 5 million.", "The budget is 5,000,000."),
+        ("The budget is 5,000,000.", "The budget is five million."),
+        ("Revenue was $1.5M.", "Revenue was 1,500,000 dollars."),
+        ("Revenue was 1.1 million.", "Revenue was 1.1 million."),
+    ],
+)
+def test_equivalent_numbers_are_not_confabulated(answer: str, source: str) -> None:
+    assert confabulated_tokens(answer, [source]) == set()
+
+
+@pytest.mark.parametrize(
+    ("answer", "source", "tokens"),
+    [
+        ("The budget is 5 million.", "The budget is 5 billion.", {"5000000"}),
+        ("You get 2 days.", "Reply within a second.", {"2"}),
+        ("It is the 4th.", "It is the third.", {"4"}),
+        ("Work starts at 09:30.", "Work starts at 9:00.", {"9:30"}),
+        ("27. That is the limit.", "No numbers.", {"27"}),
+        ("Max devices: 1. Ask IT.", "No numbers.", {"1"}),
+    ],
+)
+def test_different_numbers_stay_confabulated(answer: str, source: str, tokens: set[str]) -> None:
+    assert confabulated_tokens(answer, [source]) == tokens
+
+
+def test_bold_list_numbers_are_not_confabulated() -> None:
+    answer = "**1.** Ask IT.\n**2. Then** wait.\n**3)** Done."
+    assert confabulated_tokens(answer, ["No numbers here."]) == set()
+
+
+def test_mixed_dot_and_colon_tokens_do_not_crash() -> None:
+    assert confabulated_tokens("See 4.2:10.", ["See 4.2:10."]) == set()
+    assert confabulated_tokens("At 00:30.", ["At 0:30."]) == set()

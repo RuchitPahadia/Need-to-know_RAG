@@ -17,13 +17,14 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 
+from eval.stats import bootstrap_diff, wilson_ci
+
 if TYPE_CHECKING:  # classifier.train imports sklearn and joblib at module level: never import it at runtime
     from classifier.learned import Scorer
     from classifier.train import Example
 
 DECISION_FPR = 0.05  # adoption decision point
 INFORMATIONAL_FPR = 0.01  # reported only: ~95 negatives give a resolution of about one false positive
-_Z95 = 1.959963984540054
 
 Interval = tuple[float, float]
 
@@ -59,14 +60,9 @@ class TprDifference:
         return self.ci[0] > 0 or self.ci[1] < 0
 
 
-def _wilson(successes: int, n: int, z: float = _Z95) -> Interval | None:
-    if n == 0:
-        return None
-    p = successes / n
-    denom = 1 + z * z / n
-    centre = (p + z * z / (2 * n)) / denom
-    half = z * math.sqrt(p * (1 - p) / n + z * z / (4 * n * n)) / denom
-    return max(0.0, centre - half), min(1.0, centre + half)
+def _wilson(successes: int, n: int) -> Interval | None:
+    """`eval.stats.wilson_ci`, except that a source with no item of the class has no interval."""
+    return wilson_ci(successes, n) if n else None
 
 
 def _ranked(score: float) -> float:
@@ -184,9 +180,7 @@ def tpr_difference(
     positives = [e.text for e in examples if e.label == 1]
     if not positives:
         raise ValueError("TPR difference needs at least one positive example")
-    delta = np.array(
-        [int(_ranked(a.score(t)) >= threshold_a) - int(_ranked(b.score(t)) >= threshold_b) for t in positives]
-    )
-    picks = np.random.default_rng(seed).integers(0, len(delta), size=(n_boot, len(delta)))
-    low, high = np.quantile(delta[picks].mean(axis=1), [alpha / 2, 1 - alpha / 2])
-    return TprDifference(n_pos=len(positives), difference=float(delta.mean()), ci=(float(low), float(high)))
+    flags_a = [float(_ranked(a.score(t)) >= threshold_a) for t in positives]
+    flags_b = [float(_ranked(b.score(t)) >= threshold_b) for t in positives]
+    boot = bootstrap_diff(flags_a, flags_b, n_resamples=n_boot, seed=seed, confidence=1 - alpha)
+    return TprDifference(n_pos=len(positives), difference=boot.diff, ci=(boot.low, boot.high))

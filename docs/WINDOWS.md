@@ -98,8 +98,38 @@ setting it fails with that message by design. Run lanes from `C:/work/nkrag-wt/<
 ## Local model servers (documented only, nothing here starts them)
 
 - Never set `OLLAMA_HOST=0.0.0.0`; the default is `127.0.0.1:11434`. Set `OLLAMA_NO_CLOUD=1` so `-cloud` models cannot relay
-  prompts off the box through the local endpoint.
+  prompts off the box through the local endpoint. Confirmed on Ollama 0.40.25: the server logs `Ollama cloud disabled: true`
+  and `-cloud` tags answer HTTP 403.
 - `llama-server` must be started with `--host 127.0.0.1`.
+
+### Fitting the model on a 4 GB GPU
+
+Measured with `qwen3:4b-instruct-2507-q4_K_M` on Ollama 0.40.25 and a 4096 MiB GPU
+(`docs/research/local-runtime-bench.md` section 3). With default settings Ollama keeps 1024 MiB of VRAM free and runs part of
+the model on the CPU (`34%/66% CPU/GPU` at a 4096 context), which made decoding 4 to 5 times slower. Set one row of these in the
+**Ollama server's** environment, with `OLLAMA_CONTEXT_LENGTH` set to the row's context:
+
+| Context | Server variables | VRAM left free |
+|---|---|---|
+| 4096 | `LLAMA_ARG_FIT_TARGET=150` | about 450 MiB |
+| 4096 (more headroom) | `OLLAMA_FLASH_ATTENTION=1`, `OLLAMA_KV_CACHE_TYPE=q8_0`, `LLAMA_ARG_FIT_TARGET=300` | about 700 MiB |
+| 8192 | `OLLAMA_FLASH_ATTENTION=1`, `OLLAMA_KV_CACHE_TYPE=q8_0`, `LLAMA_ARG_FIT_TARGET=150` | about 400 MiB |
+
+Flash attention with a `q8_0` KV cache does not reach 100% GPU without the fit target. To start a server from a PowerShell
+window with these settings only for that process (quit Ollama in the tray first, or the port is taken):
+
+```powershell
+$env:OLLAMA_CONTEXT_LENGTH = "4096"
+$env:OLLAMA_NO_CLOUD = "1"
+$env:LLAMA_ARG_FIT_TARGET = "150"
+& "$env:LOCALAPPDATA\Programs\Ollama\ollama.exe" serve
+```
+
+The tray app reads the user environment instead: after changing a variable there, quit it and start it again.
+
+**Confirm the result**: ask one question, then run `ollama ps` in another window. `PROCESSOR` must say `100% GPU` and `CONTEXT`
+the length you set. These settings assume an otherwise mostly idle GPU: with only 400 to 700 MiB free, a browser or video can
+force part of the model back to the CPU on the next load, or make an allocation fail.
 
 ## Limits of the stand-in
 

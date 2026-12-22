@@ -33,12 +33,17 @@ from typing import Any, Protocol
 
 import numpy as np
 
+from eval.answer_match import strip_list_markers
 from eval.detectors import auroc
 
 PIN_PATH = Path(__file__).resolve().parent / "hhem_pin.json"
 MODEL_DIR_ENV = "NKRAG_HHEM_DIR"
 SUPPORTED_AT = 0.5  # uncalibrated cut, indicative only
 MIN_VALIDITY_AUROC = 0.80
+# Fewer pairs than this decide nothing. With 10 originals and 10 swaps a chance-level scorer reaches an AUROC of 0.80
+# about 1 time in 100, and the standard error at 0.80 is about 0.10 (Hanley-McNeil), so the lower bound stays above
+# chance; with 5 pairs it does not. Higher would leave a --quick run (10 questions) no room at all.
+MIN_VALIDITY_PAIRS = 10
 MAX_TOKENS = 1024
 
 _MARKER = re.compile(r"\[\s*S\d+(?:\s*,\s*S\d+)*\s*\]")
@@ -48,9 +53,6 @@ _SENTENCE_END = re.compile(
     r"(?<=[.!?])(?<!\be\.g\.)(?<!\bi\.e\.)(?<!\bvs\.)(?<!\bDr\.)(?<!\bMr\.)(?<!\bMrs\.)(?<!\bMs\.)"
     r"(?!(?<=\b[Nn]o\.)\s+\d)\s+|\n+"
 )
-_BULLET = re.compile(r"^[ \t]*[-*+\u2022][ \t]+(?=\S)")
-# a list number at a line start, or inline after punctuation
-_ENUMERATOR = re.compile(r"(^[ \t]*|[.!?:;][ \t]+)(\d{1,3})[.)][ \t]+(?=\S)", re.MULTILINE)
 _WORD = re.compile(r"\w+")
 _PIECE = re.compile(r"\S{1,64}")  # a word; a very long unbroken run is cut so it can still be windowed
 _PLACEHOLDER = re.compile(r"\{(premise|hypothesis)\}")
@@ -97,25 +99,10 @@ def strip_markers(text: str) -> str:
     return _SPACE_BEFORE_PUNCT.sub(r"\1", _MARKER.sub("", text)).strip()
 
 
-def _strip_list_markers(text: str) -> str:
-    """Drop bullets and list numbers, at line starts or inline. A number counts only if it is 1 or one more than a
-    number already dropped, so that text opening with a numeric answer ("27. That is ...") keeps it."""
-    seen: set[int] = set()
-
-    def drop(found: re.Match[str]) -> str:
-        number = int(found.group(2))
-        if number != 1 and number - 1 not in seen:
-            return found.group()
-        seen.add(number)
-        return found.group(1)
-
-    return _ENUMERATOR.sub(drop, "\n".join(_BULLET.sub("", line) for line in text.splitlines()))
-
-
 def split_sentences(text: str) -> list[str]:
     """HTML entities decoded (served answers are escaped, sources are not), `[S#]` and list markers removed, then
     split at sentence ends and line breaks. Pieces with no word are dropped."""
-    plain = _strip_list_markers(strip_markers(html.unescape(text)))
+    plain = strip_list_markers(strip_markers(html.unescape(text)))
     parts = (p.strip() for p in _SENTENCE_END.split(plain))
     return [p for p in parts if _WORD.search(p)]
 
@@ -199,12 +186,26 @@ class Validity:
     n_skipped: int
 
     @property
+    def sufficient(self) -> bool:
+        return self.n_pairs >= MIN_VALIDITY_PAIRS
+
+    @property
     def valid(self) -> bool:
-        return self.auroc is not None and self.auroc >= MIN_VALIDITY_AUROC
+        return self.sufficient and self.auroc is not None and self.auroc >= MIN_VALIDITY_AUROC
 
     @property
     def label(self) -> str:
+        """VALID, INVALID, or INSUFFICIENT (too few pairs to say either)."""
+        if not self.sufficient:
+            return "INSUFFICIENT"
         return "VALID" if self.valid else "INVALID"
+
+    @property
+    def summary(self) -> str:
+        """The report cell: the label never appears without the number of pairs behind it."""
+        area = "n/a" if self.auroc is None else f"{self.auroc:.2f}"
+        need = "" if self.sufficient else f", need {MIN_VALIDITY_PAIRS}"
+        return f"{self.label} (AUROC {area}, n_pairs={self.n_pairs}{need}, skipped {self.n_skipped})"
 
 
 def _whole(term: str, flags: int = 0) -> re.Pattern[str]:

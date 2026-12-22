@@ -23,6 +23,16 @@ EURO, POUND = "\u20ac", "\u00a3"
         ("The fee is 1500 million euros.", "1,500 euros"),
         ("It is 2026-2027 \u2013 see finance-30days.", "30 days"),
         ("We meet on the twenty-fifth.", "20"),
+        ("The budget is $30k.", "$30"),
+        ("The budget is $30 k.", "30"),
+        ("The budget is $30K.", "30 dollars"),
+        ("Revenue was $1.5M.", "$1.5"),
+        ("Revenue was $1.5x that.", "$1"),
+        (f"Revenue was {EURO}30bn.", "30 euros"),
+        ("Revenue was EUR30bn.", "30 euros"),
+        ("Revenue was EUR 30 bn.", "30 euros"),
+        ("Revenue was 30bn euros.", "30 euros"),
+        ("Revenue was 30bn euros.", "30"),
     ],
 )
 def test_lenient_rejects_false_positives(answer: str, fact: str) -> None:
@@ -52,6 +62,11 @@ def test_lenient_rejects_false_positives(answer: str, fact: str) -> None:
         ("Notice is 30 days [S2].", "30 days"),
         ("Days are Tuesday and Thursday.", "Tuesday and Thursday"),
         ("Core hours run 10:00 to 15:00.", "10:00 to 15:00"),
+        ("Revenue was $1.5M.", "1.5 million"),
+        ("Revenue was $1.5M.", "$1.5 million"),
+        ("Revenue was EUR30bn.", "30 billion euros"),
+        ("The cap is EUR1500.", "1,500 euros"),
+        ("The budget is $30k.", "$30k"),
     ],
 )
 def test_lenient_accepts_equivalent_forms(answer: str, fact: str) -> None:
@@ -121,3 +136,7 @@ def test_normalise_is_idempotent() -> None:
     once = normalise(f"{EURO}1,500 and twenty-one % [S1]")
     assert once == "1500 euro and 21 percent"
     assert normalise(once) == once
+
+
+def test_bare_short_suffixes_are_not_magnitudes() -> None:
+    assert normalise("Walk 30 m, wait 5m.") == "walk 30 m, wait 5m."

@@ -180,7 +180,7 @@ def test_validity_check() -> None:
         Perturbation(premise, "Leave is 27 days.", "27", "one"),  # replacement is in the premise
     ]
     result = validity_check(FakeGroundedness(), [good, *useless])
-    assert (result.auroc, result.n_pairs, result.n_skipped, result.label) == (1.0, 1, 3, "VALID")
+    assert (result.auroc, result.n_pairs, result.n_skipped, result.label) == (1.0, 1, 3, "INSUFFICIENT")
 
     spy = Spy()
     whole = Perturbation("Code 127. Leave is 27 days. Id 1450.", "Code 127, leave 27 days, rate 3.27.", "27", "45")
@@ -192,8 +192,8 @@ def test_validity_check() -> None:
         def score(self, premise: str, hypothesis: str) -> float | None:
             return 0.9
 
-    assert validity_check(Blind(), [good]).label == "INVALID"
-    assert validity_check(NoopScorer(), [good]).label == "INVALID"
+    assert validity_check(Blind(), [good] * 10).label == "INVALID"
+    assert validity_check(NoopScorer(), [good] * 10).label == "INSUFFICIENT"
     assert validity_check(FakeGroundedness(), []).auroc is None
 
 
@@ -382,3 +382,31 @@ def test_real_model_parity_smoke() -> None:
     assert supported is not None
     assert unsupported is not None
     assert supported > unsupported
+
+
+@pytest.mark.parametrize(
+    ("answer", "sentences"),
+    [
+        ("Max devices: 1. Ask IT.", ["Max devices: 1.", "Ask IT."]),
+        ("The number is. 2. Ask IT.", ["The number is.", "2.", "Ask IT."]),
+        ("1. Max dependants: 2. Contact HR.", ["Max dependants: 2.", "Contact HR."]),
+        ("**1.** Leave is 27 days.\n**2.** Notice is one month.", ["Leave is 27 days.", "Notice is one month."]),
+        ("**1. Leave** is 27 days.\n- **2)** Notice.", ["**Leave** is 27 days.", "Notice."]),
+        ("Steps: **1.** Do x. **2.** Do y.", ["Steps: Do x.", "Do y."]),
+        (
+            "Max laptops: 1. Ask IT. Max phones: 2. Ask IT.",
+            ["Max laptops: 1.", "Ask IT.", "Max phones: 2.", "Ask IT."],
+        ),
+    ],
+)
+def test_list_numbers_and_numeric_answers(answer: str, sentences: list[str]) -> None:
+    assert split_sentences(answer) == sentences
+
+
+@pytest.mark.parametrize(("pairs", "label"), [(9, "INSUFFICIENT"), (10, "VALID"), (11, "VALID")])
+def test_validity_needs_a_minimum_number_of_pairs(pairs: int, label: str) -> None:
+    item = Perturbation("Leave is 27 days.", "Leave is 27 days.", "27", "45")
+    result = validity_check(FakeGroundedness(), [item] * pairs)
+    assert (result.auroc, result.n_pairs, result.label, result.valid) == (1.0, pairs, label, label == "VALID")
+    assert f"n_pairs={pairs}" in result.summary
+    assert result.summary.startswith(label)
