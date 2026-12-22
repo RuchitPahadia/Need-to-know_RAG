@@ -4,9 +4,13 @@ so Windows users without `make` can run `uv run nkrag <command>` directly."""
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
+import logging
+import socket
 import subprocess
 import sys
+import webbrowser
 from collections.abc import Coroutine
 from pathlib import Path
 from typing import Any, TypeVar
@@ -502,6 +506,73 @@ def serve(host: str = "127.0.0.1", port: int = 8000) -> None:
     # psycopg's async mode cannot use.
     config = uvicorn.Config("api.main:app_factory", factory=True, host=host, port=port)
     run(uvicorn.Server(config).serve())
+
+
+async def _demo(settings: Settings, port: int, open_browser: bool) -> None:
+    """Check the stack first, so a failure is one line and not a traceback from the server's startup."""
+    import uvicorn
+
+    from api.demo import DemoRefused, check_sample_only, create_demo_app
+    from core.services import open_services
+
+    url = f"http://127.0.0.1:{port}/demo"
+    started = False
+    # The pool logs every failed connection attempt; the one line below says enough.
+    logging.getLogger("psycopg.pool").setLevel(logging.ERROR)
+    try:
+        async with open_services(settings) as services:
+            await services.store.ping()
+            await services.authz.ping()
+            await check_sample_only(services)
+            app_ = create_demo_app(settings, services)
+            server = uvicorn.Server(uvicorn.Config(app_, host="127.0.0.1", port=port, log_level="warning"))
+            started = True
+            serving = asyncio.ensure_future(server.serve())
+            while not (server.started or serving.done()):  # noqa: ASYNC110 (uvicorn has no started event)
+                await asyncio.sleep(0.05)
+            if server.started:
+                model = getattr(services.llm, "model", None)
+                provider = str(getattr(services.llm, "name", "unknown"))
+                answers = "stub (quoted passages, no model)" if provider == "stub" else f"{provider} ({model})"
+                typer.echo(f"Demo: {url}\nAnswers: {answers}\nPress Ctrl+C to stop.")
+                if open_browser:
+                    webbrowser.open(url)
+            await serving
+    except DemoRefused as exc:
+        raise _fail(str(exc)) from None
+    except Exception as exc:
+        if started:
+            raise
+        raise _fail(
+            f"Cannot reach the stack ({type(exc).__name__}). Start it (scripts\\demo.ps1 on Windows), "
+            "then run `nkrag seed`."
+        ) from None
+
+
+@app.command()
+def demo(
+    port: int = typer.Option(8000, min=1, max=65535, help="Port on 127.0.0.1"),
+    open_browser: bool = typer.Option(False, "--open", help="Open the page in the default browser"),
+) -> None:
+    """Serve the local demo page on the sample company (127.0.0.1 only)."""
+    from api.demo import DemoRefused, demo_settings
+    from cli.llm_tools import settings_error_lines
+
+    try:
+        settings = demo_settings()
+    except DemoRefused as exc:
+        raise _fail(str(exc)) from None
+    except ValidationError as exc:
+        raise _fail("\n".join(settings_error_lines(exc))) from None
+    if not settings.openfga_store_id or not settings.openfga_authorization_model_id:
+        raise _fail("OPENFGA_STORE_ID and OPENFGA_AUTHORIZATION_MODEL_ID must be set (run `nkrag seed` first)")
+    with socket.socket() as probe:
+        try:
+            probe.bind(("127.0.0.1", port))
+        except OSError:
+            raise _fail(f"Port {port} is in use; choose another with --port.") from None
+    with contextlib.suppress(KeyboardInterrupt):
+        run(_demo(settings, port, open_browser))
 
 
 @app.command()
