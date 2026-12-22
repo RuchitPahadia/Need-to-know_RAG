@@ -140,9 +140,10 @@ not investigated, and the runs do not tie it to k.
 **Proposal: keep `LLM_MAX_SOURCES` at its effective default of 4 and the context at 4096** (`LLM_CONTEXT_TOKENS` and the
 server's `OLLAMA_CONTEXT_LENGTH`). This changes nothing, and no default is changed by this ADR.
 
-- The ablation gives no solid reason to change the source count. k=6 has slightly higher point estimates on a few
-  questions and costs latency; its quality intervals against k=4 do not exclude zero. k=2 is faster, with lower or equal
-  point estimates on support and citation.
+- The ablation gives no solid reason to change the source count. k=6 has slightly higher point estimates for support
+  and false refusal (a few questions), lower citation recall (87 / 91 against 84 / 86) and higher latency; its quality
+  intervals against k=4 do not exclude zero. k=2 is faster, with slightly lower point estimates for support and for a
+  relevant source being sent.
 - The 8192-token arm was **skipped**: the plan ran it only if the runtime bench showed that context matters, and it did
   not. The largest prompt at k=6 was 1152 tokens, which with `LLM_MAX_TOKENS` 400 is 1552 of 4096. This holds for this
   corpus, whose chunks are short, not for long documents.
