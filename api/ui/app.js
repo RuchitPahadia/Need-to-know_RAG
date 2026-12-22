@@ -785,7 +785,6 @@ function headline(people) {
 function paint() {
   const v = state.visit;
   const open = v.view === "open";
-  byId("layout").classList.toggle("checking", !open);
   byId("ask-form").hidden = !open;
   byId("under").hidden = !open;
   byId("check").hidden = !open;

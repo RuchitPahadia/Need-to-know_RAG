@@ -38,7 +38,7 @@ company id is added to tables, tuples or queries, so there is no filter to forge
 
 | Thing | Value |
 |---|---|
-| Namespace | new setting `COMPANIES_NAMESPACE`, default `nkrag`, `[a-z][a-z0-9]{0,15}`; both names below are made from it |
+| Namespace | new setting `COMPANIES_NAMESPACE`, default `nkrag`, `[a-z][a-z0-9]{0,14}` (an OpenFGA store name has at most 64 characters); both names below are made from it |
 | Database | `<namespace>_co_<slug, "-" as "_">` on the server of `DATABASE_URL` (only the database name in the URL is replaced) |
 | OpenFGA store | named `<namespace>-company-<slug>`; found by exact name, otherwise created; `authz/model.json` is uploaded on every open |
 | Source root | the company's own folder, in `settings.local_source_root` too |

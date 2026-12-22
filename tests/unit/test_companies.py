@@ -92,7 +92,7 @@ async def test_the_check_of_the_sample_matches_the_oracle_and_the_live_board(ser
     report = result.report
     assert (report.slug, report.name, report.can_load, report.problems, report.warnings) == (
         "brackenfold",
-        "Brackenfold",
+        "Brackenfold Instruments",
         True,
         [],
         [],

@@ -182,8 +182,11 @@ browser. When the stack is already up, `uv run nkrag demo` is enough.
 
 ![The demo page: a key cabinet of documents and people, next to each person's answer](docs/img/demo.png)
 
-It is a local demo, not a product UI. It listens on 127.0.0.1 only, runs only on the bundled sample company, signs in as
-any sample user with no password, and is not part of `nkrag serve`. The cabinet is the presenter's view: the people in it
+The menu also lists every folder in `companies/`: the page shows who would get access to what before anything is loaded,
+and can delete what it stored. [companies/README.md](companies/README.md) says how to add a company.
+
+It is a local demo, not a product UI. It listens on 127.0.0.1 only, keeps each company in its own database and OpenFGA
+store, signs in as any user of a company with no password, and is not part of `nkrag serve`. The cabinet is the presenter's view: the people in it
 are never told what was withheld.
 
 ### Local LLM (free, no key)
