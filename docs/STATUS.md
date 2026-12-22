@@ -3,6 +3,20 @@
 _Last updated: 2026-12-22, after Phase 5, the last phase of `docs/plans/free-local-stack.md` (the optional Gemini judge
 lane, P3-S, is deferred and not built). Weeks 1–2 of `docs/ROADMAP.md` are done. The demo page from week 6 (below) was added afterwards._
 
+## Demo page: several companies, one folder each (2026-12-23)
+
+`nkrag demo` lists the bundled sample and every folder in `companies/` ([plan](plans/companies.md)). A company is checked
+before anything is loaded, gets its own database and OpenFGA store, and can be deleted. New: `nkrag company list`,
+`check` and `delete`. The demo no longer opens the application's database or store.
+- **Gates:** pytest 1223 passed, 1 skipped; `pytest -m integration` 15 passed; mypy, ruff and format clean.
+- **Checked in headless Chrome on the Windows dev stack, stub provider:** the theatre, a dropped-in folder and the 12-person,
+  59-document evaluation corpus; edits before, during and after a load; delete; a gone folder; switching while replies are
+  on the way; 360 px. No console, CSP or network entry beyond the expected 409s and the server stop. The driver is not part
+  of the repo.
+- **Not checked:** the page with a local model; any browser other than Chrome; a screen reader.
+- **Known limits:** check, load and delete need no token, so any local process can use them. A title changed only in
+  `acl.yaml` is not stored until the file itself changes. A document that cannot be parsed stays listed under new documents.
+
 ## Demo page: the minimal web UI (2026-12-22)
 
 `nkrag demo` serves a local page on top of the real app ([spec](plans/demo-ui.md)): one question for all five sample

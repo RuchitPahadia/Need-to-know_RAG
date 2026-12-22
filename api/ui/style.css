@@ -163,7 +163,7 @@ table { width: 100%; border-collapse: collapse; table-layout: fixed; }
 .bounded thead th { position: sticky; top: 0; z-index: 2; background: var(--enamel); box-shadow: 0 2px 0 var(--ink); }
 table.many { table-layout: auto; }
 .many th.person, .many td { min-width: 52px; }
-.many .title { display: block; width: 128px; }
+.many .title { display: block; min-width: 144px; max-width: 220px; }
 .many tbody th, .many th.doc-head { position: sticky; left: 0; background: var(--enamel); box-shadow: 1px 0 0 var(--edge); }
 .many tbody th { z-index: 1; }
 .many th.doc-head { z-index: 3; }
@@ -324,7 +324,7 @@ button.danger:hover:not(:disabled) { background: #f6e9e8; }
   thead th { font-size: 14px; font-weight: 400; }
   thead th.person { width: 40px; }
   .many th.person, .many td { min-width: 40px; }
-  .many .title { width: 112px; }
+  .many .title { width: 112px; min-width: 112px; }
   .scroller.bounded { scroll-padding-left: 128px; }
   tbody th { padding-right: var(--s1); font-size: 14px; }
   .slot { width: 40px; }

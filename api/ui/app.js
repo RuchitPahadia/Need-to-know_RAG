@@ -959,7 +959,8 @@ function checkParts(v) {
       actions.push(el("button", { type: "button", class: "primary", text: label, click: load }));
     }
   }
-  if (message) parts.push(el("p", { class: "part flag", text: message }));
+  // A problem with the folder name is also the item's error: said once.
+  if (message && !check?.problems.includes(message)) parts.push(el("p", { class: "part flag", text: message }));
   if (reload && !running(item)) actions.push(el("button", { type: "button", text: "Back", click: back }));
   if (actions.length) parts.push(el("div", { class: "part actions" }, ...actions));
   parts.push(deletion());
@@ -990,7 +991,9 @@ function summary(v) {
   const { check } = v;
   if (!check) return v.message;
   const must = check.problems.length ? `${counted(check.problems.length, "thing", "things")} to fix.` : "";
-  return [byId("check-heading").textContent + ".", must, v.message || v.item.error].filter(Boolean).join(" ");
+  const message = v.message || v.item.error;
+  const said = check.problems.includes(message) ? "" : message;
+  return [byId("check-heading").textContent + ".", must, said].filter(Boolean).join(" ");
 }
 
 // Resolves once the newest check of this visit is on screen; an older reply is dropped.
