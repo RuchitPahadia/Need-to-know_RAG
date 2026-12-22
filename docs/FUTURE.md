@@ -67,7 +67,7 @@ Effort is a rough estimate for this codebase. Evidence: **S** = primary docs or 
 | 11 | **Leak-eval extensions**: count- and length-independence tests on the truncation fallback path; erasure verification (canaries and vectors gone after purge); citation groundedness; a promptfoo `rag-document-exfiltration` run with per-persona tokens; nDCG@10 and MRR under the filter. | Post-filtering after top-k can make result counts depend on forbidden matches; BudgetLeak shows generation budget alone can leak ([arXiv 2511.12043](https://arxiv.org/abs/2511.12043)). | ~1 d each | M |
 | 12 | **Audit-log v2**: cited vs merely retrieved ids, BatchCheck denials, OpenFGA model id, label at access time; question text as a keyed hash; a separate schema with an auditor-only role; a retention TTL (≥ 6 months as a template). | Matches Copilot/Purview audit expectations ([Microsoft Learn](https://learn.microsoft.com/en-us/purview/ai-m365-copilot-considerations)) and AI Act Art. 26 log retention ([AI Act](https://ai-act-service-desk.ec.europa.eu/en/ai-act/article-26)). | 1–2 d | M |
 | 13 | **Derived-artefact rule**: anything computed from a document inherits its ACL and is purged with it. That covers conversation history (re-authorised every turn), summaries, contextual text and eval fixtures. Never fine-tune on the permissioned corpus. | Derived artefacts outlive revocation ([arXiv 2601.03979](https://arxiv.org/html/2601.03979v1)). | Med | W |
-| 14 | **LLM egress policy**: the local provider sends nothing off the machine. A remote provider stays an explicit opt-in; document that it carries authorised chunk text out of the boundary (for Claude, up to 30 days unless zero data retention is arranged, [Claude docs](https://platform.claude.com/docs/en/build-with-claude/api-and-data-retention)). Ship DPIA and record-of-processing templates. | Buyers will ask. | Low | S |
+| 14 | **LLM egress policy**: the local provider sends nothing off the machine by default (`LLM_ALLOW_REMOTE` overrides this). A remote provider stays an explicit opt-in; document that it carries authorised chunk text out of the boundary (for Claude, up to 30 days unless zero data retention is arranged, [Claude docs](https://platform.claude.com/docs/en/build-with-claude/api-and-data-retention)). Ship DPIA and record-of-processing templates. | Buyers will ask. | Low | S |
 
 ### P2: differentiators
 
@@ -127,9 +127,8 @@ Not researched in this pass. Questions the follow-up must answer before week 3:
 - Effort estimates are from the research pass, not from implementation.
 - Not verified:
   - pgvector 1.0's default iterative-scan mode;
-  - whether its async I/O helps on Postgres 16/17;
-  - OpenFGA's check-cache default;
-  - whether Claude citations work with content in tool results.
+  - whether its async I/O helps on Postgres 16/17; and
+  - OpenFGA's check-cache default.
 - EU AI Act dates follow the Digital Omnibus provisional agreement of 7 May 2026
   ([Gibson Dunn](https://www.gibsondunn.com/eu-ai-act-omnibus-agreement/)). Check final publication in the Official
   Journal.

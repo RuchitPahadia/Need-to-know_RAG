@@ -54,7 +54,8 @@ are the product they are evaluating.
 - G4. Runs entirely locally with **no API keys** (stub LLM or an optional local model, local embeddings; Docker compose or
   the [Windows no-Docker stand-in](WINDOWS.md)).
 - G5. Pluggable at the three seams that change most: document source, embedder, LLM.
-- G6. Reproducible numbers: `make up && make seed && make eval` produces the README table.
+- G6. Reproducible numbers: `make up && make seed && make eval` produces the README's permissions and retrieval table. The
+  local-model and detector tables come from the reports linked beside them.
 
 ### Non-goals (v1)
 - Editing documents, or write-back to the source.
@@ -77,7 +78,7 @@ are the product they are evaluating.
 | US-7 | document owner | new or edited documents to become searchable quickly | answers aren't stale | Freshness within NFR-3 |
 | US-8 | platform engineer | to add a new document source without touching retrieval code | connectors are cheap | Implement `DocumentSource` (4 methods); no other module changes |
 | US-9 | platform engineer | to run everything locally with no API keys | I can develop and demo offline | `make up && make seed && make eval` (or `uv run nkrag eval` on the Windows stand-in) passes with no API key set |
-| US-10 | hiring manager | to see measured leak rate, recall and revocation latency | I can judge the engineering | README table generated from `eval/results/latest.md` |
+| US-10 | hiring manager | to see measured leak rate, recall and revocation latency | I can judge the engineering | README tables, each copied from the committed report linked beside it |
 
 ## 5. Functional requirements
 
@@ -103,6 +104,8 @@ are the product they are evaluating.
 ## 6. Non-functional requirements
 
 Reference hardware for all targets: a 4-core / 16 GB laptop or a 4 vCPU / 8 GB VM, everything in Docker compose.
+The committed numbers were not measured on it: they come from an 8 GB Windows laptop without Docker, and Docker compose has
+not been run.
 
 | ID | Category | Target | How measured |
 |---|---|---|---|

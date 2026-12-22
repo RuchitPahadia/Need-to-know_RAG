@@ -80,7 +80,7 @@ flowchart LR
 | `core/` | Interfaces and logic: sources, parsing, chunking, embedding, retrieval, authz client, LLM, answer assembly | No FastAPI/arq imports; fully unit-testable with in-memory fakes |
 | `worker/` | arq functions wrapping `core.ingest`; job bookkeeping in `ingestion_jobs` | Concurrency 2 (embedding is CPU-bound) |
 | `authz/` | `model.fga` + `model.fga.yaml` tests (run by the OpenFGA CLI) | Model is versioned; the API pins `authorization_model_id` |
-| `eval/` | Corpus generator, red-team cases, harness, results | Talks to the API over HTTP like a real client |
+| `eval/` | Corpus generator, red-team cases, harness, results | Sends HTTP requests with a bearer token to the real FastAPI app in-process (httpx ASGI transport, no socket) |
 | `classifier/` | Injection detectors: regex heuristic (default), optional TF-IDF + LogReg model, optional ONNX scorer (benchmarked, not adopted) | No fine-tuned transformer; see `classifier/RESULTS*.md` |
 | `infra/` | docker compose: Postgres+pgvector, Redis, OpenFGA (+ its migration job) | |
 
