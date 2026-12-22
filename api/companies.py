@@ -23,6 +23,7 @@ from api.routes import FORBIDDEN
 from core.access_view import Access, BoardDocument, Person, build_access_view
 from core.companies import (
     Check,
+    Checked,
     CheckedSource,
     CheckResult,
     Company,
@@ -153,6 +154,16 @@ async def _purge(services: Services, paths: frozenset[str]) -> None:
     """A document that can no longer be parsed must not stay served as what it said before."""
     for path in sorted(paths):
         await services.ingest.delete_document("local", path)
+
+
+async def _hide_changed(services: Services, checked: Checked) -> None:
+    """Drop every stored document that is not what was checked. The sync gives a new group member their grants before
+    it reads any file, and may not finish, so old text or an old title must be gone first."""
+    for record in await services.store.list_documents("local"):
+        path = record.source_doc_id
+        wanted = (checked.hashes.get(path), checked.titles.get(path))
+        if record.status == "active" and (record.content_sha256, record.title) != wanted:
+            await services.ingest.delete_document("local", path)
 
 
 async def _close(opened: OpenCompany) -> None:
@@ -332,8 +343,7 @@ class CompanyHost:
             services = opened.services
             users = await asyncio.to_thread(manifest_users, source.checked.root)
             await services.revocation.audit("demo", "demo_load", f"source:{source.name}")
-            # Before the sync, which grants people before it reads documents, and may not finish.
-            await _purge(services, source.checked.unread)
+            await _hide_changed(services, source.checked)
             report = await services.ingest.sync(source)
             outcome = load_outcome(report)
             # The check parsed these, so the load ran short of something. What was stored for them is now out of date.

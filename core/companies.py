@@ -111,6 +111,7 @@ class Checked:
     principals: Principals
     entries: Mapping[str, SourceEntry]
     hashes: Mapping[str, str]  # path -> SHA-256 of the bytes
+    titles: Mapping[str, str]  # as they will be stored; only the documents that can be loaded
     oversized: frozenset[str]
     unread: frozenset[str]  # cannot be parsed, so nothing stored under these paths may stay
 
@@ -399,6 +400,7 @@ def _check(
     stored = {r.source_doc_id: r for r in records}
     current: list[DocumentRecord] = []
     hashes: dict[str, str] = {}
+    titles: dict[str, str] = {}
     oversized: set[str] = set()
     unread: set[str] = set()
     tuples = apply_overrides(principal_tuples(principals), overrides)
@@ -430,6 +432,7 @@ def _check(
             warnings.append(f"{path} will not be loaded: {reason}.")
             continue
         # A stored document keeps its id, because revocations name it. A new one gets an id from its path.
+        titles[path] = title
         doc_id = stored[path].id if path in stored else uuid5(NAMESPACE_URL, f"{company.slug}:{path}")
         current.append(DocumentRecord(doc_id, source.name, path, _printable(title), "", sha, ""))
         tuples |= apply_overrides(document_tuples(doc_id, entry.acl), overrides)
@@ -458,6 +461,7 @@ def _check(
         principals,
         snap.entries,
         hashes,
+        titles,
         frozenset(oversized),
         frozenset(unread),
     )

@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import re
 import shutil
+import threading
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
 from pathlib import Path
@@ -17,6 +18,7 @@ from fastapi import FastAPI
 
 from api import companies as api_companies
 from api.demo import create_demo_app
+from core.companies import CheckedSource
 from core.company_stack import OpenCompany
 from core.config import Settings
 from core.parsing import UnsupportedDocument, parse
@@ -755,3 +757,77 @@ async def test_a_document_only_the_load_cannot_parse_is_dropped_and_fails_it(
     assert "try again" in after["error"]
     for user in ("tom", "sam", "nora"):
         assert not await answers(demo, user, "MST-PAY-3C4D"), user
+
+
+# `sam` joins the crew, who open rigging.md, in the same edit that changes what rigging.md says or is called.
+WITH_SAM = ACL.replace('crew: ["user:tom"]', 'crew: ["user:tom", "user:sam"]')
+RENAMED = WITH_SAM.replace('viewers: ["group:crew"] }', 'viewers: ["group:crew"], title: "Fly Tower" }')
+
+
+@pytest.mark.parametrize(
+    ("acl", "text", "old"),
+    [(WITH_SAM, "# Rigging Notes\nRedacted.", "MST-RIG-1A2B"), (RENAMED, DOCUMENTS["rigging.md"], '"title":"Rigging Notes"')],
+    ids=["text", "title"],
+)
+@pytest.mark.parametrize("how", ["loads", "saved-again", "embedder-fails"])
+async def test_nobody_reads_what_the_folder_no_longer_holds_during_or_after_a_reload(
+    demo: Demo, monkeypatch: pytest.MonkeyPatch, acl: str, text: str, old: str, how: str
+) -> None:
+    await load(demo.client, THEATRE)
+    rigging = demo.folder / "docs" / "rigging.md"
+    rigging.write_text(text, encoding="utf-8")
+    (demo.folder / "acl.yaml").write_text(acl, encoding="utf-8")
+    body = {"fingerprint": (await check(demo.client, THEATRE))["fingerprint"]}
+    entered, release = threading.Event(), threading.Event()
+    real = CheckedSource.fetch
+
+    def held(source: CheckedSource, entry: Any) -> Any:
+        entered.set()  # every grant to a person or a group is written by now
+        assert release.wait(30)
+        if how == "saved-again" and entry.ref.source_doc_id == "rigging.md":
+            rigging.write_text(text + " Saved again.", encoding="utf-8")
+        return real(source, entry)
+
+    def broken(*_: Any) -> Any:
+        raise MemoryError
+
+    monkeypatch.setattr(CheckedSource, "fetch", held)
+    if how == "embedder-fails":
+        monkeypatch.setattr(demo.backend.embedder, "embed_documents", broken)
+    assert (await demo.client.post(f"/companies/{THEATRE}/load", json=body)).status_code == 202
+    try:
+        assert await asyncio.to_thread(entered.wait, 30)
+        for user in ("tom", "sam"):
+            assert not await answers(demo, user, old), user
+        assert await answers(demo, "sam", "stage door")  # what did not change stays available
+    finally:
+        release.set()
+    after = await settled(demo.client, THEATRE)
+    # A title alone needs a new embedding too, so both edits reach the embedder.
+    assert (after["state"], after["error"] is None) == ("open", how == "loads")
+    for user in ("tom", "sam"):
+        assert not await answers(demo, user, old), user
+
+
+async def test_a_key_taken_away_stays_away_from_an_edited_document(demo: Demo) -> None:
+    await load(demo.client, THEATRE)
+    await revoke(demo, "nora", "pay.md")
+    (demo.folder / "docs" / "pay.md").write_text("# Company Pay\nThe director is paid MST-PAY-9Z8Y.", encoding="utf-8")
+    assert (await load(demo.client, THEATRE))["error"] is None
+    assert "pay.md" not in allowed(await board(demo.client, THEATRE, "nora"))["nora"]
+    assert not await answers(demo, "nora", "MST-PAY-9Z8Y")
+
+
+async def test_a_failed_reload_names_the_admin_it_left_behind(demo: Demo, monkeypatch: pytest.MonkeyPatch) -> None:
+    await load(demo.client, THEATRE)
+    (demo.folder / "acl.yaml").write_text(ACL.replace("admins: [nora]", "admins: [tom]"), encoding="utf-8")
+    (demo.folder / "docs" / "welcome.md").write_text("# Stage Door\nNow at one.", encoding="utf-8")
+
+    def broken(*_: Any) -> Any:
+        raise MemoryError
+
+    monkeypatch.setattr(demo.backend.embedder, "embed_documents", broken)
+    after = await load(demo.client, THEATRE)
+    assert (after["state"], after["admin"]) == ("open", "tom")
+    assert after["error"] is not None
+    await board(demo.client, THEATRE, "tom")

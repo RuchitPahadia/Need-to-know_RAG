@@ -135,7 +135,9 @@ changes: {"people_added": [], "people_removed": [], "documents_added": ["title"]
 - `stored` without `folder` is a company whose folder is gone: it can only be deleted.
 - Errors: unknown slug 404; not open under `/c/` 404; load with problems 422; load while loading, or with another fingerprint, 409; delete
   while loading 409. `detail` is one sentence the page can show.
-- Loading an open company applies the folder's changes and it stays open meanwhile; the sync keeps it at most as open as the source. If that fails, it
+- Loading an open company applies the folder's changes and it stays open meanwhile; the sync keeps it at most as open as the source. The sync gives group members
+  their grants before it reads any file, so every stored document whose content or title is not the checked one is removed
+  first: until it has loaded again, and after a failed load, nobody can open it. If that fails, it
   stays open and `reset` asks for a new check.
 - Delete: stop serving the company, close its pool, delete the OpenFGA store, then drop the database. The folder is never touched.
   If a step fails, the answer is 500, the company stays closed and delete can be run again.
