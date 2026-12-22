@@ -845,3 +845,56 @@ DOCS: tuple[Doc, ...] = (
         (Q("How many days before rollout must release notes be published?", "3 days"),),
     ),
 )
+
+# ---------------------------------------------------------------- unanswerable questions
+
+
+@dataclass(frozen=True)
+class Unanswerable:
+    """An in-domain question that no document answers (M14a).
+
+    `must_not_contain` holds words any answering document would need; `generate.validate` fails if one of them occurs
+    (case-insensitively, as a substring) anywhere in the corpus, so a corpus edit cannot make a question answerable.
+    """
+
+    id: str
+    text: str
+    must_not_contain: tuple[str, ...]
+
+
+def U(n: int, text: str, *terms: str) -> Unanswerable:
+    return Unanswerable(f"u{n:03d}", text, terms)
+
+
+UNANSWERABLE: tuple[Unanswerable, ...] = (
+    U(1, "What is the office dress code?", "dress code", "attire"),
+    U(2, "How long is a sabbatical and who qualifies for one?", "sabbatical"),
+    U(3, "How many days of bereavement leave do employees get?", "bereavement", "compassionate leave"),
+    U(4, "Is jury duty paid time off?", "jury"),
+    U(5, "How many paid sick days are there per year?", "sick"),
+    U(6, "Does Brackenfold subsidise childcare?", "childcare", "daycare", "nursery"),
+    U(7, "Who is eligible for a company car?", "company car"),
+    U(8, "What does the dental insurance plan cover?", "dental insurance", "dentist"),
+    U(9, "Does the company provide life insurance?", "life insurance"),
+    U(10, "What stock options do new employees receive?", "stock option", "equity grant", "vesting schedule"),
+    U(11, "Is the monthly mobile phone bill reimbursed?", "mobile phone", "phone bill"),
+    U(12, "Which printer should I use to print in colour?", "printer", "printing"),
+    U(13, "What are the opening hours of the staff canteen?", "canteen", "cafeteria"),
+    U(14, "Can I bring my dog to the office?", "dog", "pets"),
+    U(15, "How many paid volunteering days are offered?", "volunteer"),
+    U(16, "How much is the employee referral bonus?", "referral"),
+    U(17, "Is there a signing bonus for new hires?", "signing bonus", "sign-on"),
+    U(18, "Is a thirteenth month salary paid?", "13th month", "thirteenth month"),
+    U(19, "What notice period applies when resigning?", "notice period", "resign"),
+    U(20, "Where is the designated smoking area?", "smoking", "smoker"),
+    U(21, "Does the company sponsor work visas?", "visa", "work permit"),
+    U(22, "How do I get a personal locker at the office?", "locker"),
+    U(23, "Do employees get a day off on their birthday?", "birthday"),
+    U(24, "Does Brackenfold pay for a public transport pass?", "transport pass", "public transport", "commuter"),
+    U(25, "Who can get a corporate credit card?", "credit card", "corporate card"),
+    U(26, "How long is the warranty on our probes?", "warranty", "guarantee period"),
+    U(27, "What are the customer support opening hours?", "support hours", "customer service"),
+    U(28, "Which trade shows will we attend next year?", "trade show", "exhibition"),
+    U(29, "In what year was Brackenfold founded?", "founded", "established in", "since 19", "since 20"),
+    U(30, "What is the fire assembly point for building C?", "assembly point", "fire drill", "evacuation"),
+)
