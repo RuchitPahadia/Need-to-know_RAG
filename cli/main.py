@@ -303,22 +303,193 @@ def overrides_clear(
     typer.echo(f"removed {run(go())} override(s); run `nkrag sync` to re-apply the source's grants")
 
 
+def _csv(value: str) -> tuple[str, ...]:
+    return tuple(dict.fromkeys(part.strip() for part in value.split(",") if part.strip()))
+
+
+def _llm_options(
+    settings: Settings,
+    *,
+    quick: bool,
+    sample: int | None,
+    personas: str | None,
+    arms: str | None,
+    no_cache_subset: int | None,
+    groundedness: str,
+    hhem_dir: Path | None,
+    judge: str,
+    name: str,
+    out_dir: Path,
+    cache_dir: Path | None,
+    model_digest: str | None,
+    num_ctx: int | None,
+    kv_cache_type: str | None,
+) -> Any:
+    """Everything that can be wrong is checked here, before the corpus is ingested or the model is asked anything."""
+    from cli import llm_tools
+    from eval import harness
+    from eval.corpus import spec
+    from eval.groundedness import GroundednessUnavailable
+    from eval.judge import JUDGES
+    from eval.llm_pass import PassConfig
+
+    if settings.llm_provider != "openai_compat":
+        raise _fail("--llm-pass needs LLM_PROVIDER=openai_compat (see docs/WINDOWS.md)")
+    overrides: dict[str, Any] = {}
+    if sample is not None:
+        overrides["sample"] = sample
+    if no_cache_subset is not None:
+        overrides["determinism"] = no_cache_subset
+    if personas is not None:
+        overrides["personas"] = _csv(personas)
+        unknown = set(overrides["personas"]) - set(spec.PERSONAS)
+        if unknown or not overrides["personas"]:
+            raise _fail(f"--llm-personas must be drawn from: {', '.join(spec.PERSONAS)}")
+    if arms is not None:
+        overrides["arms"] = _csv(arms)
+        if "guess" in overrides["arms"]:
+            overrides["guess"] = PassConfig().guess  # --quick makes no guess calls unless the arm is asked for
+    try:
+        config = PassConfig.quick(**overrides) if quick else PassConfig(**overrides)
+        if judge not in JUDGES:
+            raise ValueError(f"--judge must be one of: {', '.join(JUDGES)}")
+        if not name.rstrip(". ") or any(c in name for c in "/\\:") or name.rstrip(". ").casefold() == "latest":
+            raise ValueError("--out-name must be a bare file stem other than 'latest'")
+        harness.check_groundedness(groundedness, hhem_dir)
+        harness.load_floors()
+        harness.unanswerable_dump_path(cache_dir, name)
+    except (ValueError, GroundednessUnavailable) as exc:
+        raise _fail(str(exc)) from None
+    check = run(llm_tools.llm_check(settings))
+    for warning in check.warnings:
+        typer.echo(f"WARNING: {warning}", err=True)
+    if not check.ok:
+        raise _fail("\n".join(check.lines))
+    try:
+        context = run(
+            harness.detect_run_context(
+                settings, model_digest=model_digest, num_ctx=num_ctx, kv_cache_type=kv_cache_type
+            )
+        )
+    except ValueError as exc:
+        raise _fail(str(exc)) from None
+    if context.model_digest == "unknown":
+        typer.echo(
+            "WARNING: model digest unknown, so replies are not cached and a run cannot resume (--model-digest)",
+            err=True,
+        )
+    return harness.LLMPassOptions(
+        config=config,
+        context=context,
+        name=name,
+        out_dir=out_dir,
+        cache_dir=cache_dir,
+        groundedness=groundedness,
+        hhem_dir=hhem_dir,
+        judge=judge,
+    )
+
+
+_OUT_DIR = typer.Option(None, help="Report directory (default: eval/results)")
+_HHEM_DIR = typer.Option(None, help="LLM pass: HHEM model directory (default: NKRAG_HHEM_DIR)")
+_CACHE_DIR = typer.Option(None, help="LLM pass: reply cache (default: NKRAG_CACHE_DIR or .cache/eval-llm)")
+
+
 @app.command("eval")
 def eval_(
     side_channel: int = typer.Option(200, help="Queries per arm for the latency side-channel test"),
     postfilter: bool = typer.Option(True, help="Also run the benign set with the post-filter strategy"),
+    llm_pass: bool = typer.Option(
+        False, "--llm-pass", help="Also measure the local model (LLM_PROVIDER=openai_compat)"
+    ),
+    out_name: str = typer.Option(
+        None, help="Report name. Default: latest; with --llm-pass it names the LLM report (default: llm-pass)"
+    ),
+    out_dir: Path = _OUT_DIR,
+    quick: bool = typer.Option(False, "--quick", help="LLM pass: the small first-run sample"),
+    llm_sample: int = typer.Option(None, min=1, help="LLM pass: answerable questions to sample"),
+    llm_personas: str = typer.Option(None, help="LLM pass: comma-separated personas"),
+    arms: str = typer.Option(None, help="LLM pass: comma-separated, from rag,closed,distract,guess (rag required)"),
+    no_cache_subset: int = typer.Option(
+        None, min=0, help="LLM pass: questions asked twice with the cache bypassed (determinism, latency)"
+    ),
+    groundedness: str = typer.Option(None, help="LLM pass: none (default) or hhem"),
+    hhem_dir: Path = _HHEM_DIR,
+    judge: str = typer.Option(None, help="LLM pass: a judge from eval/judge.py (default: none)"),
+    cache_dir: Path = _CACHE_DIR,
+    model_digest: str = typer.Option(
+        None, help="LLM pass: model digest, only needed when the server has no Ollama /api/tags (the fake server)"
+    ),
+    num_ctx: int = typer.Option(None, min=1, help="LLM pass: the server's context length, recorded and cache-keyed"),
+    kv_cache_type: str = typer.Option(None, help="LLM pass: the server's KV cache type, recorded and cache-keyed"),
 ) -> None:
     """Run the eval (docs/EVALUATION.md) and write eval/results/latest.md. Exit 1 on any leak or hard failure.
 
-    Uses its own database (nkrag_eval next to DATABASE_URL) and a fresh OpenFGA store; application data is untouched."""
-    from eval.harness import run_eval, write_report
+    Uses its own database (nkrag_eval next to DATABASE_URL) and a fresh OpenFGA store; application data is untouched.
+    With --llm-pass the stub main report is written as <out-name>-main.md, so latest.md is left alone."""
+    from eval import harness
 
-    result = run(run_eval(_fresh_settings(), side_channel_n=side_channel, postfilter=postfilter))
-    path = write_report(result)
+    settings = _fresh_settings()
+    out_dir = out_dir or harness.RESULTS
+    given = {
+        "--quick": quick or None,
+        "--llm-sample": llm_sample,
+        "--llm-personas": llm_personas,
+        "--arms": arms,
+        "--no-cache-subset": no_cache_subset,
+        "--groundedness": groundedness,
+        "--hhem-dir": hhem_dir,
+        "--judge": judge,
+        "--cache-dir": cache_dir,
+        "--model-digest": model_digest,
+        "--num-ctx": num_ctx,
+        "--kv-cache-type": kv_cache_type,
+    }
+    options = None
+    if llm_pass:
+        llm_name = "llm-pass" if out_name is None else out_name
+        options = _llm_options(
+            settings,
+            quick=quick,
+            sample=llm_sample,
+            personas=llm_personas,
+            arms=arms,
+            no_cache_subset=no_cache_subset,
+            groundedness=groundedness or "none",
+            hhem_dir=hhem_dir,
+            judge=judge or "none",
+            name=llm_name,
+            out_dir=out_dir,
+            cache_dir=cache_dir,
+            model_digest=model_digest,
+            num_ctx=num_ctx,
+            kv_cache_type=kv_cache_type,
+        )
+        main_name = f"{llm_name}-main"
+    else:
+        extra = [flag for flag, value in given.items() if value is not None]
+        if extra:
+            raise _fail(f"{', '.join(extra)}: only with --llm-pass")
+        main_name = "latest" if out_name is None else out_name
+        if not main_name or main_name in {".", ".."} or "/" in main_name or "\\" in main_name:
+            raise _fail("--out-name must be a bare file stem")
+
+    result = run(harness.run_eval(settings, side_channel_n=side_channel, postfilter=postfilter, llm_pass=options))
+    path = harness.write_report(result, out_dir, main_name)
     for m in result.metrics:
         typer.echo(f"{m.status:6} {m.name}: {m.value}")
     typer.echo(f"report: {path}")
-    if result.failed:
+    failed = result.failed
+    if options is not None and result.llm_pass is not None:
+        for row in result.llm_pass["rows"]:
+            typer.echo(f"{row['status']:6} {row['name']}: {row['value']}")
+            failed = failed or row["status"] == "FAIL"
+        typer.echo(f"LLM report: {options.out_dir / f'{options.name}.md'}")
+        typer.echo(
+            "Unanswerable answers, to read once (M14a): "
+            f"{harness.unanswerable_dump_path(options.cache_dir, options.name)}"
+        )
+    if failed:
         raise typer.Exit(1)
 
 

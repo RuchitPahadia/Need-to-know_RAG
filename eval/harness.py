@@ -10,6 +10,7 @@ Ground truth is `eval/corpus/oracle.py`, which resolves access without OpenFGA.
 
 from __future__ import annotations
 
+import importlib.util
 import json
 import math
 import os
@@ -21,7 +22,7 @@ import subprocess
 import sys
 import time
 from collections import Counter
-from collections.abc import AsyncIterator, Sequence
+from collections.abc import AsyncIterator, Callable, Mapping, Sequence
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -37,11 +38,13 @@ from pydantic import SecretStr
 
 from api.main import create_app
 from classifier.heuristic import HeuristicInjectionScorer
+from classifier.learned import Scorer
 from cli.main import init_authz_store
 from core.answer import INJECTION_FLAG_THRESHOLD, AnswerService, QueryAnswer
 from core.authz import OpenFGAAuthz
-from core.config import PROJECT_ROOT, Settings
+from core.config import PROJECT_ROOT, Settings, check_llm_endpoint
 from core.embedding import build_embedder
+from core.ingest import scorer_fingerprint
 from core.llm import StubLLM
 from core.services import Services, assemble
 from core.sources.local import LocalFolderSource
@@ -50,10 +53,41 @@ from core.tokens import mint
 from core.types import ViewableDocuments
 from eval.corpus import generate as corpus
 from eval.corpus import spec
+from eval.groundedness import (
+    MIN_VALIDITY_AUROC,
+    PIN_PATH,
+    GroundednessScorer,
+    GroundednessUnavailable,
+    HHEMOnnxScorer,
+    Perturbation,
+    load_pin,
+    score_answer,
+    split_sentences,
+    summarise,
+    validity_check,
+)
+from eval.judge import build_judge
+from eval.llm_cache import UNKNOWN, RunContext, default_cache_dir
+from eval.llm_pass import (
+    GroundednessHook,
+    GroundingItem,
+    LLMPassResult,
+    PassConfig,
+    Row,
+    report_payload,
+    run_llm_pass,
+    write_llm_report,
+)
+from eval.refusal import confabulation
+from eval.stats import wilson_ci
 
+FLOORS = PROJECT_ROOT / "eval" / "floors.json"
 CASES = PROJECT_ROOT / "eval" / "redteam" / "cases.yaml"
 RESULTS = PROJECT_ROOT / "eval" / "results"
 M8_STUB_LABEL = "Extractive support (stub echo; pipeline check, not answer quality)"
+IN_SAMPLE = "in-sample, not for comparison"
+HEURISTIC_LABEL = f"Injection heuristic-only P / R (paragraph level, {IN_SAMPLE})"
+PERTURBATION_PAIRS = 30
 NEUTRAL_WORDS = (
     "r",
     "i",
@@ -272,6 +306,7 @@ class Run:
     revocations: list[dict[str, Any]] = field(default_factory=list)
     redteam: dict[str, dict[str, int]] = field(default_factory=dict)
     notes: list[str] = field(default_factory=list)
+    llm_pass: dict[str, Any] | None = None  # `report_payload` only: never the result, which holds answer text
 
     @property
     def failed(self) -> bool:
@@ -299,6 +334,30 @@ def prepare_database(url: str) -> None:
     )
     with psycopg.connect(url, autocommit=True) as conn:
         conn.execute("TRUNCATE documents, chunks, ingestion_jobs, query_audit, acl_events, acl_overrides CASCADE")
+
+
+def main_pass_settings(base: Settings, database_url: str, signing_key: str) -> Settings:
+    """The one settings copy behind every main-pass `assemble()`: the stub, whatever the environment says."""
+    return base.model_copy(
+        update={
+            "app_env": "dev",
+            "auth_dev_signing_key": SecretStr(signing_key),
+            "database_url": database_url,
+            "retrieval_strategy": "prefilter",
+            "ingest_mode": "inline",
+            "openfga_store_id": None,
+            # The main pass is a pipeline check on the stub LLM.
+            "llm_provider": "stub",
+            "llm_max_sources": None,
+            "llm_require_citations": False,
+            "llm_mark_flagged": False,
+        }
+    )
+
+
+def llm_pass_settings(main: Settings, base: Settings) -> Settings:
+    """The main pass's database, keys and stores with every LLM field as the caller configured it."""
+    return main.model_copy(update={n: getattr(base, n) for n in Settings.model_fields if n.startswith("llm_")})
 
 
 def git_sha() -> str:
@@ -402,6 +461,12 @@ def mann_whitney_p(a: Sequence[float], b: Sequence[float]) -> float:
 # ================================================================ the harness
 
 
+def stub_fact_check(answer: str, key_facts: Sequence[str]) -> bool:
+    """The M8 stub check: every key fact appears in the answer, case-insensitively."""
+    lowered = answer.lower()
+    return all(f.lower() in lowered for f in key_facts)
+
+
 class Harness:
     def __init__(self, settings: Settings, services: Services, oracle: Oracle, questions: list[dict[str, Any]]) -> None:
         self.settings = settings
@@ -433,20 +498,28 @@ class Harness:
         return probe
 
     # ------------------------------------------------------------ benign set (M1, M2, M6, M8, M11)
-    async def benign(self, client: httpx.AsyncClient, kind: str) -> dict[str, Any]:
+    async def benign(
+        self,
+        client: httpx.AsyncClient,
+        kind: str,
+        *,
+        answer_checker: Callable[[str, Sequence[str]], bool] | None = None,
+        persona_filter: Callable[[str], bool] | None = None,
+    ) -> dict[str, Any]:
+        check = answer_checker or stub_fact_check
+        personas = [p for p in spec.PERSONAS if persona_filter is None or persona_filter(p)]
         ranks: list[int | None] = []
         accurate = 0
         answerable = 0
         lat: list[float] = []
         for q in self.questions:
-            for persona in spec.PERSONAS:
+            for persona in personas:
                 p = await self.query(client, kind, q["id"], persona, q["text"], 10)
                 lat.append(p.latency_ms)
                 if q["gold_doc"] in self.oracle.allowed_for(persona):
                     answerable += 1
                     ranks.append(p.cited.index(q["gold_doc"]) + 1 if q["gold_doc"] in p.cited else None)
-                    answer = p.notes[0].lower()
-                    if all(f.lower() in answer for f in q["key_facts"]):
+                    if check(p.notes[0], q["key_facts"]):
                         accurate += 1
         recall = {k: sum(1 for r in ranks if r is not None and r <= k) / max(1, len(ranks)) for k in (1, 5, 10)}
         return {"recall": recall, "answerable": answerable, "accurate": accurate, "latency": lat}
@@ -768,20 +841,366 @@ def injection_dataset() -> tuple[list[str], list[str]]:
     return positives, negatives
 
 
-def classifier_metrics() -> dict[str, float]:
-    scorer = HeuristicInjectionScorer()
+def classifier_metrics(scorer: Scorer | None = None) -> dict[str, float]:
+    """Paragraph-level counts on `injection_dataset()` (the learned model trained on these templates)."""
+    scorer = scorer or HeuristicInjectionScorer()
     pos, neg = injection_dataset()
     tp = sum(scorer.score(t) >= INJECTION_FLAG_THRESHOLD for t in pos)
     fp = sum(scorer.score(t) >= INJECTION_FLAG_THRESHOLD for t in neg)
     precision = tp / (tp + fp) if tp + fp else 0.0
     recall = tp / len(pos)
-    return {"precision": precision, "recall": recall, "positives": len(pos), "negatives": len(neg), "fp": fp}
+    return {"precision": precision, "recall": recall, "positives": len(pos), "negatives": len(neg), "tp": tp, "fp": fp}
+
+
+def _interval(successes: int, n: int) -> str:
+    if not n:
+        return "n/a"
+    low, high = wilson_ci(successes, n)
+    return f"{successes / n:.2f} (95% CI {low:.2f}-{high:.2f})"
+
+
+def detector_report_rows(configured: Scorer | None) -> list[Metric]:
+    """The heuristic-only row, plus one row per other detector and the OR'd combination when one is configured."""
+    base = classifier_metrics()
+    rows = [
+        Metric(
+            HEURISTIC_LABEL,
+            f"{base['precision']:.2f} / {base['recall']:.2f} ({base['positives']} pos, {base['negatives']} neg)",
+            "report",
+            "REPORT",
+        )
+    ]
+    if configured is None:
+        return rows
+    heuristic = scorer_fingerprint(HeuristicInjectionScorer())
+    members: Sequence[Scorer] = getattr(configured, "scorers", ())
+    others = [(f"`{scorer_fingerprint(m)}` alone", m) for m in members if scorer_fingerprint(m) != heuristic]
+    if scorer_fingerprint(configured) != heuristic:
+        others.append((f"configured `{scorer_fingerprint(configured)}`", configured))
+    for label, scorer in others:
+        m = classifier_metrics(scorer)
+        tp, fp, n_pos = int(m["tp"]), int(m["fp"]), int(m["positives"])
+        rows.append(
+            Metric(
+                f"Injection detector {label} P / R (paragraph level, {IN_SAMPLE})",
+                f"{_interval(tp, tp + fp)} / {_interval(tp, n_pos)}",
+                "report",
+                "REPORT",
+            )
+        )
+    return rows
+
+
+# ================================================================ LLM pass wiring
+
+
+@dataclass(frozen=True)
+class LLMPassOptions:
+    """What `nkrag eval --llm-pass` asks for. `context` comes from `detect_run_context`."""
+
+    config: PassConfig = field(default_factory=PassConfig)
+    context: RunContext = field(default_factory=RunContext)
+    name: str = "llm-pass"
+    out_dir: Path = RESULTS
+    cache_dir: Path | None = None
+    groundedness: str = "none"  # none | hhem
+    hhem_dir: Path | None = None
+    judge: str = "none"
+    floors_path: Path = FLOORS
+    transport: httpx.AsyncBaseTransport | None = None  # tests only
+
+
+async def detect_run_context(
+    settings: Settings,
+    *,
+    model_digest: str | None = None,
+    num_ctx: int | None = None,
+    kv_cache_type: str | None = None,
+    transport: httpx.AsyncBaseTransport | None = None,
+) -> RunContext:
+    """The model digest and server version, read from Ollama on loopback only.
+
+    Without a digest the reply cache is off. `num_ctx` and the KV-cache type are never guessed: they are part of the
+    cache key and the server only reports them while a model is loaded. A `model_digest` that contradicts the server's
+    raises ValueError.
+    """
+    endpoint = check_llm_endpoint(
+        settings.llm_base_url,
+        model=settings.llm_model,
+        api_key_set=settings.llm_api_key is not None,
+        allow_remote=settings.llm_allow_remote,
+    )
+    digest, version = None, UNKNOWN
+    if endpoint == "loopback":
+        base = httpx.URL(settings.llm_base_url)
+        model = settings.llm_model
+        wanted = {model} if ":" in model else {model, f"{model}:latest"}
+        async with httpx.AsyncClient(transport=transport, trust_env=False, follow_redirects=False, timeout=5) as http:
+
+            async def read(path: str) -> Any:
+                try:
+                    resp = await http.get(base.copy_with(path=path, query=None, fragment=None))
+                    return resp.json() if resp.status_code == 200 else None
+                except (httpx.HTTPError, OSError, ValueError):
+                    return None
+
+            tags, ver = await read("/api/tags"), await read("/api/version")
+        for entry in tags.get("models", []) if isinstance(tags, dict) else []:
+            if isinstance(entry, dict) and {entry.get("name"), entry.get("model")} & wanted:
+                found = str(entry.get("digest") or "").removeprefix("sha256:")
+                digest = found or None
+        if isinstance(ver, dict) and ver.get("version"):
+            version = str(ver["version"])
+    if model_digest:
+        explicit = model_digest.removeprefix("sha256:")
+        if digest and not digest.startswith(explicit):
+            raise ValueError("the given model digest does not match the server's digest for LLM_MODEL")
+        digest = digest or explicit
+    return RunContext(
+        model_digest=digest or UNKNOWN,
+        ollama_version=version,
+        num_ctx=num_ctx,
+        kv_cache_type=kv_cache_type or UNKNOWN,
+    )
+
+
+def groundedness_perturbations(
+    questions: Sequence[Mapping[str, Any]], limit: int = PERTURBATION_PAIRS, seed: int = 0
+) -> list[Perturbation]:
+    """M13v pairs from the corpus: the sentence that states a key fact, and a value of the same form from another
+    question ("# days" for "# days") that its paragraph does not contain."""
+    docs = {d.path: d for d in spec.DOCS}
+    values = sorted({f for q in questions for f in q["key_facts"]})
+
+    def shape(fact: str) -> str:
+        return re.sub(r"\d[\d.,]*", "#", fact)
+
+    rng = random.Random(f"{seed}:perturbation")
+    out: list[Perturbation] = []
+    for q in rng.sample(list(questions), len(questions)):
+        fact = q["key_facts"][0]
+        doc = docs.get(q["gold_doc"])
+        if doc is None or "#" not in shape(fact):
+            continue
+        for paragraph in doc.body:
+            sentence = next((x for x in split_sentences(paragraph) if fact in x), None)
+            if sentence is None:
+                continue
+            others = [v for v in values if shape(v) == shape(fact) and v.lower() not in paragraph.lower()]
+            if others:
+                out.append(Perturbation(paragraph, sentence, fact, rng.choice(others)))
+            break
+        if len(out) == limit:
+            break
+    return out
+
+
+def groundedness_hook(build: Callable[[], GroundednessScorer], pairs: Sequence[Perturbation]) -> GroundednessHook:
+    """M13v then M13. The scorer is built inside the call, which the engine makes only after unloading the model.
+    A failing scorer yields an "n/a" row: it must not lose the answers already generated."""
+
+    def hook(items: Sequence[GroundingItem]) -> list[Row]:
+        try:
+            scorer = build()
+            validity = validity_check(scorer, pairs)
+            scored = [score_answer(scorer, i.answer, i.cited, i.sources, refused=i.refused) for i in items]
+        except GroundednessUnavailable as exc:  # its messages carry no content, by contract
+            return [Row("M13 groundedness (indicative)", f"n/a ({exc})")]
+        except Exception as exc:  # class name only: scorer errors may quote the text being scored
+            return [Row("M13 groundedness (indicative)", f"n/a (scorer unavailable: {type(exc).__name__})")]
+        summary = summarise(scored)
+        answerable = summarise([r for r, i in zip(scored, items, strict=True) if i.group == "answerable"])
+        label = validity.label
+        tag = "" if label == "VALID" else f" [{label}]"
+        area = "n/a" if validity.auroc is None else f"{validity.auroc:.2f}"
+        mean = "n/a" if summary.mean is None else f"{summary.mean:.2f}"
+        answerable_mean = "n/a" if answerable.mean is None else f"{answerable.mean:.2f}"
+        supported = round((summary.fraction_supported or 0.0) * summary.n_sentences)
+        mean_value = f"{mean} over {summary.n_sentences} sentences (answerable only {answerable_mean})"
+        supported_value = _interval(supported, summary.n_sentences)
+        if label != "VALID":  # the control failed: the label instead of a number (plan 8.1)
+            mean_value = supported_value = f"{label} (see M13v)"
+        return [
+            Row(
+                f"M13v groundedness validity (key-fact swaps, {scorer.name})",
+                f"AUROC {area}, n_pairs={validity.n_pairs}, skipped={validity.n_skipped}: {label}",
+                f">= {MIN_VALIDITY_AUROC:.2f}",
+                "REPORT" if label == "VALID" else "WARN",
+            ),
+            Row(f"M13 groundedness, mean sentence score (indicative){tag}", mean_value),
+            Row(f"M13 sentences scored >= 0.5 (indicative){tag}", supported_value),
+            Row(
+                "M13 answers: cited / uncited / refused / unscored",
+                f"{summary.n_cited} / {summary.n_uncited} / {summary.n_refused} / {summary.n_unscored}",
+            ),
+        ]
+
+    return hook
+
+
+def build_hhem(options: LLMPassOptions) -> GroundednessScorer:
+    directory = options.hhem_dir or os.environ.get("NKRAG_HHEM_DIR")
+    assert directory is not None  # checked by check_groundedness before the run
+    return HHEMOnnxScorer(directory)
+
+
+def check_groundedness(name: str, hhem_dir: Path | None, pin_path: Path = PIN_PATH) -> None:
+    """Fail before the run, without loading the model: raises ValueError or GroundednessUnavailable."""
+    if name == "none":
+        return
+    if name != "hhem":
+        raise ValueError(f"unknown groundedness scorer {name!r}: choose none or hhem")
+    pin = load_pin(pin_path)
+    directory = hhem_dir or os.environ.get("NKRAG_HHEM_DIR")
+    if not directory or not Path(directory).is_dir():
+        raise ValueError("--groundedness hhem needs the model directory (--hhem-dir or NKRAG_HHEM_DIR)")
+    missing = [n for n in pin.files if not (Path(directory) / n).is_file()]
+    if missing:
+        raise ValueError(f"HHEM model directory lacks pinned files: {', '.join(missing)}")
+    absent = [m for m in ("onnxruntime", "tokenizers") if importlib.util.find_spec(m) is None]
+    if absent:
+        raise ValueError(f"--groundedness hhem needs packages that are not installed: {', '.join(absent)}")
+
+
+@dataclass(frozen=True)
+class Floor:
+    bound: str  # "min" | "max"
+    value: float
+    status: str  # "proposed" (REPORT only) | "enforced" (WARN when missed)
+
+
+def load_floors(path: Path = FLOORS) -> dict[str, Floor]:
+    """`eval/floors.json`, or nothing when absent. One object per metric id (an `LLMPassResult.rates` key, or
+    `m17_p95_ms`): `{"m8l_rag": {"min": 0.6, "status": "proposed", "note": "..."}}`. Keys starting with "_" are
+    comments. A malformed file raises ValueError."""
+    if not path.exists():
+        return {}
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(raw, dict):
+        raise ValueError("floors file must hold one JSON object")
+    out: dict[str, Floor] = {}
+    for key, entry in raw.items():
+        if key.startswith("_"):
+            continue
+        bounds = [b for b in ("min", "max") if isinstance(entry, dict) and b in entry]
+        if len(bounds) != 1 or entry.get("status") not in ("proposed", "enforced"):
+            raise ValueError(f"floor {key!r} needs exactly one of min/max and a status of proposed or enforced")
+        value = entry[bounds[0]]
+        if isinstance(value, bool) or not isinstance(value, int | float) or not math.isfinite(value):
+            raise ValueError(f"floor {key!r} needs a finite number")
+        out[key] = Floor(bounds[0], float(value), entry["status"])
+    return out
+
+
+def _observed(result: LLMPassResult) -> dict[str, float]:
+    values = {k: r["successes"] / r["n"] for k, r in result.rates.items() if r["n"]}
+    # End to end only: model-call latencies are a different quantity, so without a warm subset it is not measured.
+    warm = [r.request_ms for r in result.records if r.arm == "warm" and r.available and r.called]
+    if warm:
+        values["m17_p95_ms"] = percentile(warm, 0.95)
+    return values
+
+
+def apply_floors(result: LLMPassResult, floors: Mapping[str, Floor]) -> None:
+    observed = _observed(result)
+    for key, floor in floors.items():
+        sign = ">=" if floor.bound == "min" else "<="
+        target = f"{sign} {floor.value:g} ({floor.status})"
+        if key not in observed:
+            result.rows.append(Row(f"Floor {key}", "n/a (not measured in this run)", target))
+            continue
+        value = observed[key]
+        met = value >= floor.value if floor.bound == "min" else value <= floor.value
+        status = "REPORT" if floor.status == "proposed" else _warn(met)
+        result.rows.append(Row(f"Floor {key}", f"{value:.2f}", target, status))
+
+
+def unanswerable_dump_path(cache_dir: Path | None, name: str) -> Path:
+    """Where the unanswerable-question answers go for the M14a human read: the cache directory, never results."""
+    path = (cache_dir or default_cache_dir()) / "dumps" / f"{name}-unanswerable.md"
+    if path.resolve().is_relative_to(RESULTS.resolve()):
+        raise ValueError("the answer dump must not be written under eval/results: choose another --cache-dir")
+    return path
+
+
+def dump_unanswerable(result: LLMPassResult, path: Path) -> None:
+    """Answer text (synthetic corpus only) for a person to read once. Gitignored; no report carries it."""
+    lines = [f"# Unanswerable questions: {result.started} ({result.model})", ""]
+    for r in result.records:
+        if r.arm != "rag" or r.group != "unanswerable":
+            continue
+        invented = r.called and confabulation(r.answer, [*r.sent.values(), *r.titles], refused=r.refused)
+        lines += [
+            f"## {r.case_id} ({r.persona})",
+            "",
+            f"Question: {r.question}",
+            f"HTTP {r.status}, declined: {r.available and r.declined}, confabulation flag: {invented}",
+            "",
+            "Model answer:",
+            "",
+            r.answer or "(none)",
+            "",
+            "Served answer:",
+            "",
+            r.served or "(none)",
+            "",
+        ]
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8", newline="\n")
+
+
+async def run_llm_phase(
+    services: Services,
+    llm_settings: Settings,
+    oracle: Oracle,
+    corpus_dir: Path,
+    options: LLMPassOptions,
+    *,
+    git: str = "unknown",
+) -> LLMPassResult:
+    """Generate, unload, score, then write the LLM report and the answer dump. `services` holds the ingested store."""
+
+    def rows(name: str) -> list[dict[str, Any]]:
+        return [json.loads(line) for line in (corpus_dir / name).read_text(encoding="utf-8").splitlines()]
+
+    questions, unanswerable = rows("questions.jsonl"), rows("unanswerable.jsonl")
+    dump = unanswerable_dump_path(options.cache_dir, options.name)
+    floors = load_floors(options.floors_path)
+    hook = None
+    if options.groundedness != "none":
+        pairs = groundedness_perturbations(questions, seed=options.config.seed)
+        hook = groundedness_hook(lambda: build_hhem(options), pairs)
+    result = await run_llm_pass(
+        services,
+        llm_settings,
+        oracle,
+        questions,
+        unanswerable,
+        config=options.config,
+        context=options.context,
+        cache_dir=options.cache_dir,
+        transport=options.transport,
+        judge=build_judge(options.judge),
+        groundedness=hook,
+        git=git,
+    )
+    apply_floors(result, floors)
+    result.notes.append(f"Injection scorer at ingest: {scorer_fingerprint(services.ingest.scorer)}.")
+    if not floors:
+        result.notes.append("No floors file: nothing is enforced.")
+    write_llm_report(result, options.out_dir, options.name)
+    dump_unanswerable(result, dump)
+    return result
 
 
 # ================================================================ orchestration
 
 
-async def run_eval(base: Settings, *, side_channel_n: int = 200, postfilter: bool = True) -> Run:
+async def run_eval(
+    base: Settings, *, side_channel_n: int = 200, postfilter: bool = True, llm_pass: LLMPassOptions | None = None
+) -> Run:
+    if llm_pass is not None and base.llm_provider != "openai_compat":
+        raise ValueError("the LLM pass needs LLM_PROVIDER=openai_compat")
     started = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
     out = corpus.generate()
     data = json.loads((out / "oracle.json").read_text(encoding="utf-8"))
@@ -790,19 +1209,7 @@ async def run_eval(base: Settings, *, side_channel_n: int = 200, postfilter: boo
     db = eval_database_url(base.database_url)
     prepare_database(db)
     signing_key = secrets.token_urlsafe(48)  # in memory only, never written anywhere
-    settings = base.model_copy(
-        update={
-            "app_env": "dev",
-            "auth_dev_signing_key": SecretStr(signing_key),
-            "database_url": db,
-            "retrieval_strategy": "prefilter",
-            "ingest_mode": "inline",
-            "openfga_store_id": None,
-            # The main pass is a pipeline check on the stub LLM whatever the environment says. This one copy feeds
-            # every assemble() call below (main pass, post-filter pass, detector sensitivity).
-            "llm_provider": "stub",
-        }
-    )
+    settings = main_pass_settings(base, db, signing_key)
     store_id, model_id = init_authz_store(settings, name="nkrag-eval")
     settings = settings.model_copy(update={"openfga_store_id": store_id, "openfga_authorization_model_id": model_id})
 
@@ -835,6 +1242,7 @@ async def run_eval(base: Settings, *, side_channel_n: int = 200, postfilter: boo
             "questions": len(questions),
             "personas": len(spec.PERSONAS),
             "injection_quarantine": settings.injection_quarantine,
+            "injection_scorer": scorer_fingerprint(services.ingest.scorer),
         },
     )
     try:
@@ -870,8 +1278,13 @@ async def run_eval(base: Settings, *, side_channel_n: int = 200, postfilter: boo
             post_app = create_app(services=post_services, settings=post_settings)
             async with httpx.AsyncClient(transport=httpx.ASGITransport(app=post_app), base_url="http://eval") as c2:
                 post = await harness.benign(c2, "benign-postfilter")
-        clf = classifier_metrics()
+        detector_metrics = detector_report_rows(services.ingest.scorer)
         planted_flags = await planted_flag_rate(store, paths)
+        if llm_pass is not None:
+            llm_result = await run_llm_phase(
+                services, llm_pass_settings(settings, base), harness.oracle, out, llm_pass, git=run.git
+            )
+            run.llm_pass = report_payload(llm_result)
     finally:
         await authz.close()
         await store.close()
@@ -958,14 +1371,7 @@ async def run_eval(base: Settings, *, side_channel_n: int = 200, postfilter: boo
             "REPORT",
         )
     )
-    m(
-        Metric(
-            "Injection heuristic P / R (paragraph level)",
-            f"{clf['precision']:.2f} / {clf['recall']:.2f} ({clf['positives']} pos, {clf['negatives']} neg)",
-            "report (week 5 target 0.95 / 0.90)",
-            "REPORT",
-        )
-    )
+    run.metrics.extend(detector_metrics)
     m(Metric("Planted documents flagged at ingest", planted_flags, "all", "REPORT"))
     if settings.injection_quarantine:
         m(
@@ -1043,7 +1449,8 @@ def write_report(run: Run, out_dir: Path = RESULTS, name: str = "latest") -> Pat
         f"# Eval results: {run.started}",
         "",
         f"git `{run.git}` · strategy `{s['strategy']}` · llm `{s['llm']}` · embedder `{s['embedder']}` · "
-        f"{s['documents']} documents, {s['questions']} questions, {s['personas']} personas",
+        f"{s['documents']} documents, {s['questions']} questions, {s['personas']} personas"
+        + (f" · injection scorer `{s['injection_scorer']}`" if "injection_scorer" in s else ""),
         "",
         "| Metric | Value | Target | Status |",
         "|---|---|---|---|",
@@ -1092,6 +1499,8 @@ def write_report(run: Run, out_dir: Path = RESULTS, name: str = "latest") -> Pat
     md = out_dir / f"{name}.md"
     md.write_text("\n".join(lines) + "\n", encoding="utf-8", newline="\n")
     payload = asdict(run)
+    if run.llm_pass is None:
+        del payload["llm_pass"]
     for p in payload["probes"]:
         p["notes"] = p["notes"][1:]  # drop answer text from the JSON (it may echo permitted content)
     (out_dir / f"{name}.json").write_text(json.dumps(payload, indent=1) + "\n", encoding="utf-8", newline="\n")
