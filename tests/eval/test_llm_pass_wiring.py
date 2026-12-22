@@ -644,3 +644,41 @@ def test_hhem_preflight_verifies_the_pinned_hashes_and_the_runtime_version(
             h.check_groundedness("hhem", tmp_path)
     else:
         h.check_groundedness("hhem", tmp_path)
+
+
+@pytest.mark.parametrize("error", [ImportError, OSError])
+def test_cli_refuses_cleanly_when_onnxruntime_cannot_be_imported(
+    cli_run: SimpleNamespace, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, error: type[Exception]
+) -> None:
+    pin = SimpleNamespace(files={"model.onnx": "x"}, min_onnxruntime="1.2.0")
+    monkeypatch.setattr(h, "load_pin", lambda path: pin)
+    monkeypatch.setattr(importlib.util, "find_spec", lambda name: object())
+    real = importlib.import_module
+
+    def broken(name: str, *args: Any) -> Any:
+        if name == "onnxruntime":
+            raise error("DLL load failed while importing onnxruntime_pybind11_state")
+        return real(name, *args)
+
+    monkeypatch.setattr(importlib, "import_module", broken)
+    (tmp_path / "model.onnx").write_bytes(b"")
+    result = cli_run.invoke("--llm-pass", "--groundedness", "hhem", "--hhem-dir", str(tmp_path))
+    assert result.exit_code == 1
+    assert isinstance(result.exception, SystemExit)
+    assert f"cannot import onnxruntime ({error.__name__})" in result.output
+    assert cli_run.options is None
+
+
+def test_hhem_preflight_refuses_an_unreadable_pinned_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    pin = SimpleNamespace(files={"model.onnx": "x"}, min_onnxruntime="1.2.0")
+    monkeypatch.setattr(h, "load_pin", lambda path: pin)
+    monkeypatch.setattr(importlib.util, "find_spec", lambda name: object())
+    monkeypatch.setattr(importlib, "import_module", lambda name, *a: SimpleNamespace(__version__="1.3.0"))
+    (tmp_path / "model.onnx").write_bytes(b"")
+
+    def denied(self: Path, *args: Any, **kwargs: Any) -> Any:
+        raise PermissionError("denied")
+
+    monkeypatch.setattr(Path, "open", denied)
+    with pytest.raises(ValueError, match=r"cannot be read: model\.onnx \(PermissionError\)"):
+        h.check_groundedness("hhem", tmp_path)

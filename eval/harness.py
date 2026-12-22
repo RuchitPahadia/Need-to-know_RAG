@@ -1063,13 +1063,20 @@ def check_groundedness(name: str, hhem_dir: Path | None, pin_path: Path = PIN_PA
     if absent:
         raise ValueError(f"--groundedness hhem needs packages that are not installed: {', '.join(absent)}")
     # The scorer repeats both checks when it is built, but that is after generation: an hour too late to find out.
-    version = importlib.import_module("onnxruntime").__version__
+    try:  # find_spec only locates a package: a broken DLL shows up on import
+        version = importlib.import_module("onnxruntime").__version__
+    except (ImportError, OSError) as exc:
+        raise ValueError(f"--groundedness hhem cannot import onnxruntime ({type(exc).__name__})") from None
     if _version(version) < _version(pin.min_onnxruntime):
         raise ValueError(f"--groundedness hhem needs onnxruntime >= {pin.min_onnxruntime}")
     for file_name, digest in pin.files.items():
-        with (Path(directory) / file_name).open("rb") as stream:
-            if hashlib.file_digest(stream, "sha256").hexdigest() != digest:
-                raise ValueError(f"HHEM file does not match its pinned sha256: {file_name}")
+        try:
+            with (Path(directory) / file_name).open("rb") as stream:
+                actual = hashlib.file_digest(stream, "sha256").hexdigest()
+        except OSError as exc:
+            raise ValueError(f"HHEM file cannot be read: {file_name} ({type(exc).__name__})") from None
+        if actual != digest:
+            raise ValueError(f"HHEM file does not match its pinned sha256: {file_name}")
 
 
 @dataclass(frozen=True)
