@@ -268,16 +268,19 @@ async def reset(user: UserDep, services: ServicesDep) -> Board:
         async with services.store.lock(f"sync:{source.name}", wait=False):
             await asyncio.to_thread(source.snapshot)
             await services.store.remove_overrides(sorted(await services.store.list_overrides()))
-        report = await services.ingest.sync(source)
     except LockBusy:
         raise HTTPException(status.HTTP_409_CONFLICT, "A sync of this source is already running") from None
     except (AclValidationError, SourceUnavailable):
         raise HTTPException(
             status.HTTP_422_UNPROCESSABLE_ENTITY, "The source is invalid; nothing was changed"
         ) from None
-    if report.failed:
+    try:
+        failed = len((await services.ingest.sync(source)).failed)
+    except (LockBusy, AclValidationError, SourceUnavailable):
+        failed = -1  # the revocations are cleared but the grants are not back: not a clean 409 or 422 any more
+    if failed:
         # A board here would read as success while keys are still missing.
-        log.warning("demo_reset_incomplete", failed=len(report.failed))
+        log.warning("demo_reset_incomplete", failed=failed)
         raise HTTPException(status.HTTP_500_INTERNAL_SERVER_ERROR, "The reset is incomplete; run it again")
     return await build_board(services)
 

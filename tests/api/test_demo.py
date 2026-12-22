@@ -15,7 +15,7 @@ from api.demo import PAGE_HEADERS, UI_DIR, DemoRefused, check_sample_only, creat
 from api.main import create_app
 from core.authz import InMemoryAuthz
 from core.services import Services
-from core.store import MemoryStore
+from core.store import LockBusy, MemoryStore
 from core.types import DocumentRecord, RelTuple, document_object
 from tests.conftest import SAMPLE, SAMPLE_ALLOWED, make_settings
 
@@ -150,6 +150,25 @@ async def test_reset_clears_nothing_while_a_sync_runs(
         r = await demo.post("/demo/reset", headers=auth("sam"))
     assert r.status_code == 409
     assert await services.store.list_overrides() == before
+
+
+async def test_a_sync_that_starts_after_the_clearing_makes_the_reset_incomplete(
+    services: Services, demo: httpx.AsyncClient, auth: Auth, doc_id: DocId, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    original = await board(demo, auth)
+    salary = str(doc_id("hr/salary-bands.md"))
+    await demo.post("/admin/acl/revoke", json={"user_id": "farah", "document_id": salary}, headers=auth("sam"))
+
+    async def busy(*_: Any, **__: Any) -> Any:
+        raise LockBusy("sync:local")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(services.ingest, "sync", busy)
+        r = await demo.post("/demo/reset", headers=auth("sam"))
+    assert r.status_code == 500  # not 409: the revocations are already cleared
+    r = await demo.post("/demo/reset", headers=auth("sam"))
+    assert r.status_code == 200
+    assert r.json() == original
 
 
 async def test_an_incomplete_reset_is_an_error_and_can_be_run_again(
