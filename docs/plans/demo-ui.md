@@ -36,8 +36,8 @@ not use `StaticFiles`: on Windows it can take a wrong type from the registry, an
 The page and assets carry: `Content-Security-Policy: default-src 'none'; script-src 'self'; style-src 'self'; connect-src
 'self'; img-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'` and `Referrer-Policy: no-referrer`.
 
-Not an admin: 403 through `services.revocation.require_admin(user, "demo_board" | "demo_reset")`. Sync already running: 409. A reset in which the sync could not
-restore every document: 500, so a partial result never reads as success.
+Not an admin: 403 through `services.revocation.require_admin(user, "demo_board" | "demo_reset")`. Sync already running: 409. A reset
+in which the sync could not restore every document: 500, so a partial result never reads as success.
 
 ```json
 {
@@ -140,8 +140,8 @@ Each answer comes only from documents that person can open, checked live.
 **Copy** (sentence case, plain verbs, names instead of pronouns):
 
 - Cabinet note: "Only you see this cabinet. The people in it are never told which documents they can't open."
-- Provider line, stub: "Answers are quoted passages. No AI model is running." followed by "The closest passage may not answer the question." Local model: "Answers are written on this computer by
-  {model}." Remote: "Answers are written by {model}, a remote service."
+- Provider line, stub: "Answers are quoted passages. No AI model is running." followed by "The closest passage may
+  not answer the question." Local model: "Answers are written on this computer by {model}." Remote: "Answers are written by {model}, a remote service."
 - Stub answers are introduced with "Closest passage {name} can open". Model answers have no introduction.
 - Waiting: "Asking {name}". Errors say what happened and what to do: the model is not running, the permission check is
   unavailable so nobody gets an answer, the demo server has stopped.
