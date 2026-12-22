@@ -261,7 +261,7 @@ model loaded. `up` took 21 s; `down` freed ports 51337, 8080 and 8081 and left n
 | VRAM, model loaded, stack up / peak while answering | 3118 MiB / 3122 to 3136 MiB |
 | Cold request latency with the stack up, 4 x 1200 | p50 1.83 s, p95 2.09 s |
 | `nkrag llm-check` | `OK: server reachable, model qwen3:4b-instruct-2507-q4_K_M is available` (plus the "INJECTION_QUARANTINE off" warning) |
-| `nkrag ask --user sam "What are the salary bands?"` | `ok`, 88 completion tokens, 1 citation, 3.4 s end to end (2.6 s of it in the LLM); `--user iris "...roadmap..."` was `refused`, 5.6 s (cold embedding start) |
+| `nkrag ask --user sam "What are the salary bands?"` | `ok`, 88 completion tokens, 1 citation, 3.4 s end to end (2.6 s of it in the LLM); `--user iris "...roadmap..."` was `refused` (1.15 s in the LLM, 5.6 s end to end) |
 
 Warning: in two of the passes without the stack the sampler recorded available RAM reaching 0 MB (the standby list and compression store
 absorb it, nothing crashed, no request failed). The machine has no safety margin: do not run HHEM or ProtectAI at the same time as the
