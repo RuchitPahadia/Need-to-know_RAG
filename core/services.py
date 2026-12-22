@@ -8,7 +8,8 @@ from dataclasses import dataclass
 from uuid import UUID
 
 from classifier.heuristic import HeuristicInjectionScorer
-from classifier.learned import LearnedInjectionScorer, MaxScorer
+from classifier.learned import LearnedInjectionScorer, MaxScorer, Scorer
+from classifier.onnx_scorer import OnnxSeqClsScorer
 from core.answer import AnswerService
 from core.authz import AuthzClient, OpenFGAAuthz
 from core.config import Settings
@@ -45,11 +46,16 @@ class Services:
 
 
 def build_scorer(settings: Settings) -> HeuristicInjectionScorer | MaxScorer:
-    """Regex heuristic, max-combined with the learned model when INJECTION_MODEL_PATH is set (fails at startup if
-    the file is missing or invalid: a configured-but-absent detector must not silently degrade)."""
-    if settings.injection_model_path is None:
-        return HeuristicInjectionScorer()
-    return MaxScorer(HeuristicInjectionScorer(), LearnedInjectionScorer(settings.injection_model_path))
+    """Regex heuristic, max-combined with the learned model (INJECTION_MODEL_PATH) and the ONNX model
+    (INJECTION_ONNX_PATH) when set, in that order. Fails at startup if a configured model is missing or invalid:
+    a configured-but-absent detector must not silently degrade."""
+    heuristic = HeuristicInjectionScorer()
+    extra: list[Scorer] = []
+    if settings.injection_model_path is not None:
+        extra.append(LearnedInjectionScorer(settings.injection_model_path))
+    if settings.injection_onnx_path is not None:
+        extra.append(OnnxSeqClsScorer(settings.injection_onnx_path))
+    return MaxScorer(heuristic, *extra) if extra else heuristic
 
 
 def answer_limits(settings: Settings, llm: LLM) -> tuple[int | None, bool]:

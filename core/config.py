@@ -146,6 +146,8 @@ class Settings(BaseSettings):
     # --- Prompt injection (classifier/RESULTS.md, FUTURE #9) ---
     # A model trained by `python -m classifier.train`; None = regex heuristic only. Operator-controlled path (pickle).
     injection_model_path: Path | None = None
+    # Directory with one *.onnx, tokenizer.json and onnx_scorer.json (classifier/onnx_scorer.py); None = not used.
+    injection_onnx_path: Path | None = None
     # True: chunks scoring >= 0.5 at ingest are quarantined, i.e. never passed to the LLM or cited.
     injection_quarantine: bool = False
 
