@@ -163,7 +163,7 @@ table { width: 100%; border-collapse: collapse; table-layout: fixed; }
 .bounded thead th { position: sticky; top: 0; z-index: 2; background: var(--enamel); box-shadow: 0 2px 0 var(--ink); }
 table.many { table-layout: auto; }
 .many th.person, .many td { min-width: 52px; }
-.many .title { display: block; width: 176px; }
+.many .title { display: block; width: 128px; }
 .many tbody th, .many th.doc-head { position: sticky; left: 0; background: var(--enamel); box-shadow: 1px 0 0 var(--edge); }
 .many tbody th { z-index: 1; }
 .many th.doc-head { z-index: 3; }

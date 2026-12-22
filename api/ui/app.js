@@ -770,8 +770,9 @@ const NOTES = {
   changes: "Only you see this cabinet. It shows the keys as they would hang after loading the folder.",
 };
 
-// A check of an open company is about changes; the list may call a company "loading" while that runs.
-const isReload = (v) => v.item.state === "open" || Boolean(v.check?.changes);
+// A check of an open company is about changes.
+// Only a company that is being served has an admin, also while the list calls it "loading".
+const isReload = (v) => Boolean(v.item.admin) || Boolean(v.check?.changes);
 
 function headline(people) {
   const n = people?.length;
