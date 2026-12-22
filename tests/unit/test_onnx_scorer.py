@@ -370,6 +370,18 @@ def test_the_startup_probe_rejects_a_label_index_out_of_range(tmp_path: Path) ->
         scorer(tmp_path, positive_index=2)
 
 
+def test_a_model_limited_to_one_row_per_batch_fails_at_startup(tmp_path: Path) -> None:
+    def one_row_only(n: int) -> Any:
+        if n > 1:
+            raise RuntimeError("fixed batch size")
+        return np.zeros((n, 2))
+
+    session = FakeSession()
+    session.output = one_row_only
+    with pytest.raises(RuntimeError, match="fixed batch size"):
+        scorer(tmp_path, session)
+
+
 def test_an_old_onnxruntime_is_refused(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     import onnxruntime
 

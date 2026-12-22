@@ -3,11 +3,14 @@
     uv run python -m classifier.calibrate_onnx --model-dir <dir> --name <name> --positive-index 1 --val-file val.jsonl
 
 `--val-file` is JSON lines, {"text": str, "label": 0|1}, and must hold the VALIDATION split only: never pass test
-data. For the repository's own split (needs scikit-learn, and the deepset download unless it is cached)::
+data. For the repository's own split (needs scikit-learn, and the deepset download unless it is cached), run this
+Python from the repository root::
 
-    uv run python -c "import json; from classifier.train import build_split; \
-open('val.jsonl', 'w', encoding='utf-8').writelines( \
-json.dumps({'text': e.text, 'label': e.label}) + chr(10) for e in build_split().val)"
+    import json
+    from classifier.train import build_split
+
+    with open("val.jsonl", "w", encoding="utf-8") as out:
+        out.writelines(json.dumps({"text": e.text, "label": e.label}) + "\n" for e in build_split().val)
 
 The threshold is the lowest one whose false-positive rate on these examples is at most --target-fpr, judged through
 the same windowed maximum and rescaling that ingestion uses. Nothing is written if no usable threshold exists.

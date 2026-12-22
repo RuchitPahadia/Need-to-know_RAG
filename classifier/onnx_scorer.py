@@ -187,8 +187,9 @@ class OnnxSeqClsScorer:
             json.dumps([self.model_sha256, self.tokenizer_sha256, cfg.positive_index, cfg.max_len]).encode()
         ).hexdigest()
         self.fingerprint = f"onnx:{cfg.name}:{digest[:12]}:t{float(cfg.threshold)!r}:w{cfg.window}"
-        # One real inference: a wrong label index or output shape must stop startup, not flag every chunk.
-        self.probability("startup probe")
+        # One real inference: a wrong label index or output shape must stop startup, not flag every chunk. Two
+        # paragraphs of different length make two padded rows, so a model exported for batch size 1 fails here too.
+        self.probability("startup probe\n\na second and somewhat longer startup probe paragraph")
 
     @staticmethod
     def _configure(tokenizer: Any, max_len: int) -> None:
