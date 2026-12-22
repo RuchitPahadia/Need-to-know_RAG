@@ -96,7 +96,7 @@ are the product they are evaluating.
 | FR-11 | Re-ingestion is idempotent; deleted source documents are tombstoned and excluded from retrieval immediately. | Must |
 | FR-12 | Per-query audit record (`query_audit`) without question text by default. | Should |
 | FR-13 | LLM behind an `LLM` interface; default stub (returns retrieved chunks as the answer); `LLM_PROVIDER=openai_compat` uses a local model on loopback with no key; the Claude adapter is optional and remote, used only when `ANTHROPIC_API_KEY` is set and `LLM_PROVIDER=claude`. | Must (stub), Should (local), Could (Claude) |
-| FR-14 | Prompt-injection screening of chunks (heuristic baseline in v1, fine-tuned classifier in week 5). | Should |
+| FR-14 | Prompt-injection screening of chunks: regex heuristic by default, with an optional TF-IDF + LogReg model. No transformer was fine-tuned. | Should |
 | FR-15 | Evaluation harness: synthetic corpus, red-team cases, `make eval` writing `eval/results/latest.md`. Fails if leak rate > 0. | Must |
 | FR-16 | Health and readiness endpoints (`/healthz`, `/readyz` checking DB, Redis, OpenFGA). | Must |
 
@@ -107,7 +107,7 @@ Reference hardware for all targets: a 4-core / 16 GB laptop or a 4 vCPU / 8 GB V
 | ID | Category | Target | How measured |
 |---|---|---|---|
 | NFR-1 | **Query latency** (retrieval + stub LLM) | **p50 ≤ 150 ms, p95 ≤ 400 ms** at 50k chunks / 2k documents, user can view ≤ 2k docs | `eval/latency.py`, 500 sequential queries, server-side timing |
-| NFR-2 | **Retired** (was a latency target for a Claude answer step that was never called) | None. [ADR-0015](adr/0015-rebaselined-eval-targets.md) reports the local model's latency and proposes a ceiling that is not enforced. There is no streaming, so time to first token is not measured by the eval | `nkrag eval --llm-pass` (M17) |
+| NFR-2 | **Retired**, accepted by delegation, owner review outstanding (was a latency target for a Claude answer step that was never called) | None. [ADR-0015](adr/0015-rebaselined-eval-targets.md) reports the local model's latency and proposes a ceiling that is not enforced. There is no streaming, so time to first token is not measured by the eval | `nkrag eval --llm-pass` (M17) |
 | NFR-3 | **Index freshness** | Local source: change → searchable p95 ≤ **30 s** after a sync trigger (10-page doc). Drive (week 3): p95 ≤ **3 min** after the change in Drive (60 s Changes-API poll + queue + embed) | Timestamp source change → first query that retrieves the new text |
 | NFR-4 | **Revocation latency (direct)** | Enforced on the **next query**: 100% of post-revoke queries exclude the doc; wall-clock from revoke-200 to enforcement p99 ≤ **1 s** (expected ≈ 0, as there is no permission cache) | `eval/revocation.py`, 20 revocations |
 | NFR-5 | Revocation latency (source-originated, Drive) | p95 ≤ **2 min** from the permission change in Drive to enforcement | Week 3 |
@@ -129,8 +129,8 @@ Reference hardware for all targets: a 4-core / 16 GB laptop or a 4 vCPU / 8 GB V
 | Revocation: next-query enforcement | 100% | same |
 | Revocation latency p95 | ≤ 1 s | same |
 | Query latency p95 (stub) | ≤ 400 ms | same |
-| Injection classifier precision / recall (week 5) | ≥ 0.95 / ≥ 0.90 on held-out set; regex baseline reported for comparison | same |
-| Answer support (key-fact match, local model) | The earlier M8 target is retired. Report only; [ADR-0015](adr/0015-rebaselined-eval-targets.md) proposes floors that are not enforced | `eval/results/llm-*.md` |
+| Injection classifier precision / recall (week 5) | ≥ 0.95 / ≥ 0.90 on held-out set; regex baseline reported for comparison. Measured 0.956 / 0.833 on 78 injections and 95 clean texts, so the recall target was missed | `classifier/RESULTS.md` |
+| Answer support (key-fact match, local model) | The earlier M8 target is retired (accepted by delegation, owner review outstanding). Report only; [ADR-0015](adr/0015-rebaselined-eval-targets.md) proposes floors that are not enforced | `eval/results/llm-*.md` |
 | Test suite | green in CI (configured, never run on GitHub); core coverage ≥ 85% | Local `uv run pytest` until CI runs |
 
 ## 8. Assumptions and open questions
@@ -140,7 +140,7 @@ Reference hardware for all targets: a 4-core / 16 GB laptop or a 4 vCPU / 8 GB V
 - **Q1.** For Google Drive (week 3): per-user OAuth or a Workspace service account with domain-wide
   delegation? The second fits a company index far better, but needs a Workspace admin. **Decided 2026-12-20:
   per-user OAuth (ADR-0011).**
-- **Q2.** Which answer model? **Decided:** a local Qwen3-4B-Instruct-2507 (4-bit) through Ollama
+- **Q2.** Which answer model? Accepted by delegation, owner review outstanding: a local Qwen3-4B-Instruct-2507 (4-bit) through Ollama
   ([ADR-0013](adr/0013-local-first-free-llm-stack.md)), measured by the eval
   ([report](../eval/results/llm-qwen3-4b-instruct-2507.md), one model, so this is not a comparison). The stub stays
   the default. Whether to keep the optional Claude provider at all is the owner's decision.

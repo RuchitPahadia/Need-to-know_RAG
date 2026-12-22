@@ -75,7 +75,7 @@ read of the unanswerable-question answers.
 
 **Exit (targets: precision ≥ 0.95, recall ≥ 0.90):** precision 0.956, recall 0.833 on 78 held-out injections and 95
 clean texts ([results](../classifier/RESULTS.md)). It beats the regex (F1 0.890 against 0.323). The ingest throughput
-target (≥ 50 chunks/s) was not measured. There is no model card file yet; data and limits are in `classifier/RESULTS.md`.
+target (≥ 50 chunks/s) has no committed measurement. There is no model card file yet; data and limits are in `classifier/RESULTS.md`.
 
 ## Week 6: Minimal web UI and polish
 **Milestone:** a demo-able product with production hygiene.

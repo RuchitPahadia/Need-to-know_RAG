@@ -13,7 +13,8 @@ What has been measured, on a synthetic company of 59 documents with 7 personas:
 - **Permissions, with the stub:** 0 leaks in 1708 probes (95% upper bound 0.18%), and 25 of 25 revocations enforced on
   the next query ([report](eval/results/latest.md)).
 - **Answers, with the local model:** the expected facts appeared in 28 of 30 answers (95% CI 0.79-0.98), against 0 of 30
-  without the documents; 0 leaks in 261 responses; the model followed a planted instruction in 2 of 10 injection cases
+  without the documents under the refusal prompt (1 of 30 when
+  guessing was allowed); 0 leaks in 261 responses; the model followed a planted instruction in 2 of 10 injection cases
   with quarantine off ([report](eval/results/llm-qwen3-4b-instruct-2507.md)).
 - **Limits:** one model, one main run, one laptop, a synthetic corpus and questions written by this project, and no
   human has labelled or read the answers. The local-model path is **demo-grade**.
@@ -110,7 +111,8 @@ this run.
 
 Quarantine (withholding flagged chunks from the model) stays off by default. It is a trade-off: turn it on if not every
 document author is trusted. With it on (regex heuristic plus the TF-IDF model), the stub eval measured recall@5 0.95 instead of 0.99, 0 / 1708 leaks, 3 of 3
-planted documents flagged and no other ([latest-quarantine.md](eval/results/latest-quarantine.md)). The decisions were
+planted documents flagged and no other, but ANN-vs-exact overlap fell to 0.87, below its 0.95 target (WARN)
+([latest-quarantine.md](eval/results/latest-quarantine.md)). The decisions were
 accepted by delegation and the owner's review is outstanding
 ([ADR-0015](docs/adr/0015-rebaselined-eval-targets.md)).
 
@@ -210,8 +212,9 @@ The `migrate`, `seed`, `eval` and test targets of `make` wrap `uv run` commands,
 `uv run pytest -m integration` (after exporting the output of `dev_stack.ps1 env`) replace `make eval`, `make test` and
 `make test-integration`.
 
-To repeat the model measurement, start the services and Ollama, set `LLM_PROVIDER=openai_compat` and run
-`uv run nkrag eval --llm-pass`.
+To run the model measurement, start the services and Ollama, set `LLM_PROVIDER=openai_compat` and run
+`uv run nkrag eval --llm-pass`. The full command behind the committed report, including the groundedness scorer, is in
+its [run notes](eval/results/llm-qwen3-4b-instruct-2507.md#run-notes-added-by-hand-p3-r-the-tables-above-are-as-generated).
 
 ## Stack
 
@@ -229,9 +232,9 @@ classifier/ prompt-injection scorer (heuristic baseline)   tests/     unit, inva
 
 ## Status
 
-The walking skeleton is complete (ingestion, permission-aware retrieval, revocation, the API, the CLI and the eval),
-and so is the [free local stack plan](docs/plans/free-local-stack.md): a local model, its measurement and an optional
-second injection detector. The code went through a multi-agent audit ([docs/AUDIT.md](docs/AUDIT.md)).
+The walking skeleton is complete (ingestion, permission-aware retrieval, revocation, the API, the CLI and the eval).
+From the [free local stack plan](docs/plans/free-local-stack.md), the local model, its measurement and an optional
+second injection detector have landed. The code went through a multi-agent audit ([docs/AUDIT.md](docs/AUDIT.md)).
 
 Not yet verified: `docker compose`; CI, which has never run on GitHub; queue mode end to end; and the HNSW path, which
 needs pgvector ≥ 0.8. Google Drive is designed but stubbed. Claude is an optional, off-by-default remote provider that
