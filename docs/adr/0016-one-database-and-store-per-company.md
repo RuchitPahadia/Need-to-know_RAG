@@ -36,7 +36,8 @@ covers the local demo only: `nkrag serve` still serves one company.
   role needs the right to create and drop databases.
 - A schema change has to reach every company's database. It does so when the company is next opened.
 - The store and database are found by the slug, so a different folder that gets the same name takes over what is stored
-  under it until it is loaded or deleted ([THREAT_MODEL](../THREAT_MODEL.md)).
+  under it until the data is deleted: loading removes stored documents that differ, but tokens and revocations carry over
+  ([THREAT_MODEL](../THREAT_MODEL.md)).
 
 Switch to a shared database and store when any of these is true: the product rather than the demo serves more than one
 company; one person has to search or share across companies; there are more companies open at once than the server's

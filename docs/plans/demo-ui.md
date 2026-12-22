@@ -14,7 +14,8 @@ limit, the routes and the CLI; the page behaviour, rendering rules and design be
   (`TrustedHostMiddleware`, `127.0.0.1` and `localhost`), so a web page elsewhere cannot reach it by DNS rebinding.
 - Each company has its own database and OpenFGA store; the application's are never opened ([companies.md](companies.md)
   section 2).
-- `/query`, `/documents`, `/admin/*` and `/dev/token` are used unchanged.
+- `/query`, `/documents`, `/admin/*` and `/dev/token` are used unchanged, under `/c/{slug}/`; `/c/{slug}/admin/sync`
+  answers 404.
 - Two views, never mixed. **Answers** show only what `/query` returned for that person: never a hint that something was
   withheld. **The key cabinet** is the presenter's view, labelled as such.
 

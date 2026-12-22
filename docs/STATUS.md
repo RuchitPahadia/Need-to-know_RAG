@@ -21,7 +21,8 @@ lane, P3-S, is deferred and not built). Weeks 1–2 of `docs/ROADMAP.md` are don
   on this code.
 - **Reviews:** three rounds of agent review, including attack scripts in memory and on real Postgres and OpenFGA, and
   newcomer runs in headless Chrome. The blockers and majors of rounds 1 and 2 (stored text served after it had left the
-  folder, edits that could not be loaded) were fixed and have tests. Round 3's findings are not fixed; they are below.
+  folder, edits that could not be loaded) were fixed and have tests; some minor findings were left (arrow keys on the menu
+  switch company at once, the button's place at 360 px). Round 3's findings are not fixed; the ones that matter are below.
 - **Not checked:** the page with a local model; any browser other than Chrome; a real screen reader; a phone or touch; a
   hard kill in the middle of a reload of changed content; two demo processes on one namespace.
 - **Known limits, open from review round 3:**
@@ -30,9 +31,11 @@ lane, P3-S, is deferred and not built). Weeks 1–2 of `docs/ROADMAP.md` are don
     keeps its old check until the page is reloaded.
   - A company whose folder is gone is served until the company list is next read; a check or load answers an error without
     stopping it.
-  - One company folder that may not be read makes every company route answer 500.
+  - One company folder that may not be read makes the list, check, load, delete and reset answer 500 for every company.
   - After a failed load of an open company, the sentence about taken keys is missing, and documents that changed are hidden
-    until a load succeeds, with nothing on the page saying so. Rows and columns can move after a load.
+    until a load succeeds, with nothing on the page saying so; the next check lists them as new documents. Rows and columns
+    can move after a load.
+  - The check of a closed company still draws the keys that were taken away, with only a sentence saying they stay away.
   - Usability: with many documents the Load button and its error are far down the page; a key's panel offers to remove the
     person from every group, related to the document or not; a refused **Put all keys back** says the same thing twice;
     some warnings are jargon and skipped files are only counted by extension.

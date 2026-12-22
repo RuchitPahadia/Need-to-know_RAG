@@ -205,11 +205,13 @@ As of 2026-12-23. Found by reading the code; [STATUS.md](../STATUS.md) lists the
 - **Section 4, a gone folder.** Only the list stops serving an open company whose folder is gone. A check or load of it
   answers 404 first, and a load that is refused (409 or 422) stops nothing. A check does stop serving a company whose slug
   now means another folder; a load does so only once it is accepted.
-- **Section 1, a bad folder.** A company folder that may not be read is not turned into a warning: every company route
-  answers 500 until access is restored.
+- **Section 1, a bad folder.** A company folder that may not be read is not turned into a warning: the list, check, load,
+  delete and reset answer 500 for every company until access is restored.
 - **Section 5, returning to the window.** The list is read again, but the "folder is gone" view is not redrawn when the
   folder comes back, and a closed check stays on screen when its folder goes. Reloading the page or choosing another company
   and back shows the current state.
+- **Section 5, a closed company with taken keys.** The cabinet of the check still draws them, although they stay away once it
+  opens. Only the sentence "Keys you took away earlier stay away." says so.
 - **Section 5, after a failed load of an open company.** "Keys you took away earlier stay away." is not shown.
 - **Section 5, comparing before and after.** The check of an open company keeps the cabinet's order of rows and columns; the
   cabinet drawn after a successful load may not.
