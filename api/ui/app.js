@@ -926,11 +926,6 @@ function checkParts(v) {
   const actions = [];
   if (!check) parts.push(el("p", { class: "part", text: message ? "" : "Reading the folder" }));
   else {
-    if (check.fingerprint) {
-      const people = counted(check.people.length, "person", "people");
-      const documents = counted(check.documents.length, "document", "documents");
-      parts.push(el("p", { class: "part", text: `${people} and ${documents}.` }));
-    }
     const titles = (ids) => ids.map((id) => check.documents.find((d) => d.id === id)?.title ?? "a document");
     const lines = check.changes ? changeLines(check.changes) : [];
     if (check.changes) {
@@ -938,6 +933,14 @@ function checkParts(v) {
         section("What changes", lines) ??
           el("p", { class: "part", text: "Nothing changes for any person or document." }),
       );
+    }
+    if (check.fingerprint) {
+      const people = counted(check.people.length, "person", "people");
+      const documents = counted(check.documents.length, "document", "documents");
+      const count = el("p", { class: "part", text: `${people} and ${documents}.` });
+      // For a closed company the count comes first; for changes, what changes does.
+      if (check.changes) parts.push(count);
+      else parts.unshift(count);
     }
     parts.push(
       section("What must be fixed", check.problems, "problem"),
@@ -970,10 +973,8 @@ function renderCheck() {
   let title = `Before you ${isReload(v) ? "load the changes to" : "open"} ${name}`;
   let parts;
   if (v.view === "gone") {
-    title = slug ? `The folder of ${name} is gone` : `${name} cannot be opened`;
-    const why = folder
-      ? "The folder name needs at least one letter or digit (a to z, 0 to 9). Rename the folder."
-      : "What is stored for this company can only be deleted.";
+    title = folder ? `${name} cannot be opened` : `The folder of ${name} is gone`;
+    const why = folder ? v.item.error : "What is stored for this company can only be deleted.";
     parts = [el("p", { class: "part", text: why })];
     if (v.message) parts.push(el("p", { class: "part flag", text: v.message }));
     parts.push(deletion());
@@ -1203,7 +1204,8 @@ function show(item, message = "") {
   byId("answers").replaceChildren();
   showNotice("");
   announce(`Showing ${item.name}.`);
-  if (!item.folder || !item.slug) {
+  // A second folder of one slug would be checked, and loaded, as the first one.
+  if (!item.folder || !item.slug || find(item.slug) !== item) {
     v.view = "gone";
     emptyCabinet("");
     paint();
