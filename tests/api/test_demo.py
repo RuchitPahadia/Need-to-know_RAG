@@ -152,6 +152,28 @@ async def test_reset_clears_nothing_while_a_sync_runs(
     assert await services.store.list_overrides() == before
 
 
+async def test_an_incomplete_reset_is_an_error_and_can_be_run_again(
+    services: Services, demo: httpx.AsyncClient, auth: Auth, doc_id: DocId, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    original = await board(demo, auth)
+    salary = str(doc_id("hr/salary-bands.md"))
+    await demo.post("/admin/acl/revoke", json={"user_id": "farah", "document_id": salary}, headers=auth("sam"))
+    write = services.authz.write
+
+    async def failing(writes: Any = (), deletes: Any = ()) -> None:
+        if any(t.object == document_object(UUID(salary)) for t in writes):
+            raise RuntimeError("simulated write failure")
+        await write(writes=writes, deletes=deletes)
+
+    with monkeypatch.context() as broken:
+        broken.setattr(services.authz, "write", failing)
+        r = await demo.post("/demo/reset", headers=auth("sam"))
+    assert r.status_code == 500
+    assert via(await board(demo, auth), "farah", "hr/salary-bands.md") is None
+
+    assert (await demo.post("/demo/reset", headers=auth("sam"))).json() == original
+
+
 async def test_authz_outage_is_a_503(services: Services, demo: httpx.AsyncClient, auth: Auth) -> None:
     assert isinstance(services.authz, InMemoryAuthz)
     services.authz.fail = True

@@ -276,7 +276,9 @@ async def reset(user: UserDep, services: ServicesDep) -> Board:
             status.HTTP_422_UNPROCESSABLE_ENTITY, "The source is invalid; nothing was changed"
         ) from None
     if report.failed:
+        # A board here would read as success while keys are still missing.
         log.warning("demo_reset_incomplete", failed=len(report.failed))
+        raise HTTPException(status.HTTP_500_INTERNAL_SERVER_ERROR, "The reset is incomplete; run it again")
     return await build_board(services)
 
 
