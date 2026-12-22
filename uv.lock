@@ -2156,6 +2156,17 @@ dependencies = [
 claude = [
     { name = "anthropic" },
 ]
+learned-injection = [
+    { name = "joblib" },
+    { name = "scikit-learn", version = "1.9.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12'" },
+    { name = "scikit-learn", version = "1.10.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
+]
+onnx-models = [
+    { name = "numpy", version = "2.4.6", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12'" },
+    { name = "numpy", version = "2.5.5", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
+    { name = "onnxruntime" },
+    { name = "tokenizers" },
+]
 torch = [
     { name = "sentence-transformers" },
 ]
@@ -2181,7 +2192,10 @@ requires-dist = [
     { name = "fastapi", specifier = ">=0.115" },
     { name = "fastembed", specifier = ">=0.4" },
     { name = "httpx", specifier = ">=0.27" },
+    { name = "joblib", marker = "extra == 'learned-injection'", specifier = ">=1.4" },
     { name = "numpy", specifier = ">=1.26" },
+    { name = "numpy", marker = "extra == 'onnx-models'", specifier = ">=1.26" },
+    { name = "onnxruntime", marker = "extra == 'onnx-models'", specifier = ">=1.20" },
     { name = "openfga-sdk", specifier = ">=0.9" },
     { name = "pgvector", specifier = ">=0.3" },
     { name = "psycopg", extras = ["binary", "pool"], specifier = ">=3.2" },
@@ -2191,13 +2205,15 @@ requires-dist = [
     { name = "pypdf", specifier = ">=5.0" },
     { name = "pyyaml", specifier = ">=6.0" },
     { name = "redis", specifier = ">=5.0" },
+    { name = "scikit-learn", marker = "extra == 'learned-injection'", specifier = ">=1.9.1" },
     { name = "sentence-transformers", marker = "extra == 'torch'", specifier = ">=3.0" },
     { name = "sqlalchemy", specifier = ">=2.0" },
     { name = "structlog", specifier = ">=24.1" },
+    { name = "tokenizers", marker = "extra == 'onnx-models'", specifier = ">=0.20" },
     { name = "typer", specifier = ">=0.12" },
     { name = "uvicorn", extras = ["standard"], specifier = ">=0.30" },
 ]
-provides-extras = ["claude", "torch"]
+provides-extras = ["claude", "torch", "learned-injection", "onnx-models"]
 
 [package.metadata.requires-dev]
 dev = [

@@ -4,9 +4,12 @@
 from __future__ import annotations
 
 import asyncio
+import ipaddress
+import socket
 import sys
 from collections.abc import AsyncIterator, Callable
 from pathlib import Path
+from typing import Any
 from uuid import UUID
 
 import httpx
@@ -144,3 +147,74 @@ async def client(services: Services) -> AsyncIterator[httpx.AsyncClient]:
 @pytest.fixture
 def auth(settings: Settings) -> Callable[[str], dict[str, str]]:
     return lambda user: {"Authorization": f"Bearer {mint(user, settings)}"}
+
+
+# ---------------------------------------------------------------- offline guard
+# The default suite must never reach a non-loopback host (no LLM, no model download, no telemetry). Tests that
+# legitimately need a server carry one of these markers and are excluded from the default run anyway.
+NETWORK_MARKERS = ("integration", "local_model", "hhem_model")
+
+
+class NetworkBlockedError(RuntimeError):
+    """Raised by the autouse guard when a test tries to reach a non-loopback host."""
+
+
+def is_loopback_host(host: object) -> bool:
+    """True for `localhost` and any literal loopback address (127.0.0.0/8, ::1, v4-mapped ::ffff:127.x)."""
+    if isinstance(host, bytes):
+        host = host.decode("ascii", "replace")
+    if not isinstance(host, str):
+        return False
+    name = host.strip().rstrip(".").lower()
+    if name == "localhost":
+        return True
+    try:
+        addr = ipaddress.ip_address(name.split("%", 1)[0])  # drop an IPv6 scope id such as fe80::1%eth0
+    except ValueError:
+        return False  # a name that would need DNS
+    if isinstance(addr, ipaddress.IPv6Address) and addr.ipv4_mapped is not None:
+        addr = addr.ipv4_mapped
+    return addr.is_loopback
+
+
+def _check_address(sock: socket.socket, address: object, op: str) -> None:
+    af_unix = getattr(socket, "AF_UNIX", None)  # does not exist on Windows
+    if af_unix is not None and sock.family == af_unix:
+        return
+    host = address[0] if isinstance(address, tuple) and address else address
+    if not is_loopback_host(host):
+        raise NetworkBlockedError(f"network guard: {op} to non-loopback address {address!r} blocked in tests")
+
+
+@pytest.fixture(autouse=True)
+def _block_external_network(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> None:
+    if any(request.node.get_closest_marker(m) for m in NETWORK_MARKERS):
+        return
+    real_connect: Any = socket.socket.connect
+    real_connect_ex: Any = socket.socket.connect_ex
+    real_sendto: Any = socket.socket.sendto
+    real_getaddrinfo: Any = socket.getaddrinfo
+
+    def connect(self: socket.socket, address: Any, /) -> None:
+        _check_address(self, address, "connect")
+        real_connect(self, address)
+
+    def connect_ex(self: socket.socket, address: Any, /) -> int:
+        _check_address(self, address, "connect_ex")
+        return int(real_connect_ex(self, address))
+
+    def sendto(self: socket.socket, data: Any, *args: Any) -> int:
+        # sendto(data, address) or sendto(data, flags, address): the address is always the last argument.
+        if args:
+            _check_address(self, args[-1], "sendto")
+        return int(real_sendto(self, data, *args))
+
+    def getaddrinfo(host: Any, *args: Any, **kwargs: Any) -> Any:
+        if host not in (None, "", b"") and not is_loopback_host(host):
+            raise NetworkBlockedError(f"network guard: DNS lookup of {host!r} blocked in tests")
+        return real_getaddrinfo(host, *args, **kwargs)
+
+    monkeypatch.setattr(socket.socket, "connect", connect)
+    monkeypatch.setattr(socket.socket, "connect_ex", connect_ex)
+    monkeypatch.setattr(socket.socket, "sendto", sendto)
+    monkeypatch.setattr(socket, "getaddrinfo", getaddrinfo)

@@ -16,6 +16,7 @@ permissions:
 jobs:
   lint-typecheck:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7
       - uses: astral-sh/setup-uv@v10
@@ -28,16 +29,27 @@ jobs:
 
   unit-tests:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      HF_HUB_OFFLINE: "1"
     steps:
       - uses: actions/checkout@v7
       - uses: astral-sh/setup-uv@v10
         with:
           enable-cache: true
       - run: uv sync --locked
+      # Holds only while the optional extras (claude, torch, onnx-models, ...) are not synced: the default
+      # install must stay free of any LLM SDK and of torch/transformers. Revisit if CI ever syncs an extra.
+      - name: Default install has no LLM SDK, torch or transformers
+        run: >-
+          uv run python -c "import importlib.util as u, sys;
+          bad=[m for m in ('anthropic','torch','transformers') if u.find_spec(m)];
+          print('unexpected packages:', bad); sys.exit(1 if bad else 0)"
       - run: uv run pytest
 
   authz-model:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     env:
       FGA_CLI_VERSION: "0.9.0"
     steps:
@@ -57,6 +69,7 @@ jobs:
 
   integration-tests:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     needs: [unit-tests]
     env:
       DATABASE_URL: postgresql://nkrag:nkrag@localhost:5432/nkrag
