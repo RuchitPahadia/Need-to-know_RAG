@@ -25,6 +25,7 @@ questions:
   with `.` or `_`, plain files, and links or junctions are skipped.
 - The slug is the folder name in lower case with every run of other characters turned into `-`, at most 40 characters:
   `[a-z0-9]+(-[a-z0-9]+)*`. Two folders with the same slug, or an empty slug, are listed with a problem and cannot be opened.
+  The bundled sample always keeps `brackenfold`, so a dropped-in folder of that name cannot stop the demo from starting.
 - `company.yaml` is display text only. It never affects access. A bad or oversized file (over 64 KB), a name over 80 characters, a
   label over 40, a question over `MAX_QUESTION_CHARS`, or more than 8 questions gives a warning and is ignored. Without a name the page uses the
   folder name.
@@ -37,16 +38,24 @@ company id is added to tables, tuples or queries, so there is no filter to forge
 
 | Thing | Value |
 |---|---|
-| Database | `nkrag_co_<slug, "-" as "_">` on the server of `DATABASE_URL` (only the database name in the URL is replaced) |
-| OpenFGA store | named `nkrag-company-<slug>`; found by exact name, otherwise created; `authz/model.json` is uploaded on every open |
+| Namespace | new setting `COMPANIES_NAMESPACE`, default `nkrag`, `[a-z][a-z0-9]{0,15}`; both names below are made from it |
+| Database | `<namespace>_co_<slug, "-" as "_">` on the server of `DATABASE_URL` (only the database name in the URL is replaced) |
+| OpenFGA store | named `<namespace>-company-<slug>`; found by exact name, otherwise created; `authz/model.json` is uploaded on every open |
+| Source root | the company's own folder, in `settings.local_source_root` too |
 | Token audience | `nkrag-demo:<slug>:<store id>`, so a token works for one company, and stops working when its data is deleted |
 | Requests | `/c/<slug>/...` is the normal `create_app(services=..., settings=...)` of that company, plus `/board` and `/reset` |
 
 - The demo no longer opens the application's own database or store, so it cannot show or change anything loaded by
   `nkrag seed` or `sync`. `check_sample_only` and its tests go away. `nkrag demo` no longer needs `OPENFGA_STORE_ID`.
 - The embedder and the LLM client are shared by all companies (memory, and one model slot). They keep no company text.
-- A database is only created or dropped if its name is the prefix plus a valid slug. The prefix is a constructor argument:
-  integration tests use `nkrag_test_co_` and never touch a user's companies.
+- The two OpenFGA ids in the environment belong to the application. `demo_settings()` sets both to `None`, and a company's settings get only
+  the ids of its own store. Otherwise `init_authz_store` would reuse the application's store for every company.
+- A database or store is only created, dropped or deleted by a name built from the namespace and a valid slug. Integration tests use the
+  namespace `nkragtest` and browser tests `nkrage2e`, so neither can touch a user's companies.
+- `POST /c/<slug>/admin/sync` answers 404. It would load the folder without a check. `nkrag serve` keeps the route.
+- Migrations run as a subprocess (`python -m alembic upgrade head` with `DATABASE_URL` of the company and `APP_ENV=dev`) through
+  `asyncio.to_thread(subprocess.run, ...)`. In-process they would read the cached settings and could migrate the application's database, and
+  asyncio subprocesses do not work on the selector loop that psycopg needs on Windows.
 - An in-memory OpenFGA forgets everything on restart. Opening a company always runs the normal sync, which writes every grant
   back except the revoked ones, because revocations are kept in Postgres.
 
@@ -65,10 +74,13 @@ Problems block opening. Warnings do not.
   no rule is one nobody can open.
 - **Changes:** when the company is open, the difference between what the live check says now and what it would say after loading the
   folder with the current revocations kept: people and documents added or removed, and each person's gained and lost documents.
-- **Fingerprint:** a hash of everything the check used (principals, each document's path, size, modified time, title and access). Opening
-  needs the fingerprint of the check that was shown. The source used by the sync recomputes it on every read and refuses a
-  folder that changed (`FolderChanged`, a `SourceUnavailable`), so what is loaded is what was checked. `reset` uses the same
-  source, so "Put all keys back" never loads an unchecked edit.
+  Revocations name documents by id, so a document that is already stored keeps its stored id in the check; a person whose key was taken
+  away must not show up as gaining it. A closed company that has stored data gets the sentence "Keys you took away earlier stay away."
+- **Fingerprint:** a hash of everything the check used: principals, and each document's path, title, access and the SHA-256 of its bytes (the check
+  reads the files anyway; modified times are not used, because OneDrive changes them). Opening needs the fingerprint of the check that was
+  shown. The checked source used by the sync holds what was checked: `snapshot()` compares people, rules and paths, and `fetch()` compares
+  the hash of that one file. It does not hash every file on each read, because ingestion takes a snapshot per document. Any difference raises
+  `FolderChanged`, a `SourceUnavailable`. `reset` uses the same source, so "Put all keys back" never loads an unchecked edit.
 
 ## 4. Backend contract
 
@@ -76,7 +88,8 @@ Modules: `core/access_view.py` (people, documents, access and `via` from any `Au
 the check), `core/companies.py` (listing, `company.yaml`, fingerprint, checked source, check), `core/authz_setup.py`
 (`init_authz_store`, moved from `cli.main`, which keeps importing it; find and delete a store), `core/company_stack.py` (create,
 migrate and drop a database; store; `Services`), `api/companies.py` (`CompanyHost` and its routes), `api/demo.py` (settings, page, app).
-`core.services.open_services` gains optional `embedder`, `llm` and `pool_max_size`; what is passed in is not closed.
+`core.services.open_services` gains optional `embedder`, `llm` and `pool_max_size`; what is passed in is not closed. A company uses 6
+connections: a sync holds a source lock and a document lock while it queries.
 
 | Route | Returns |
 |---|---|
@@ -105,6 +118,11 @@ changes: {"people_added": [], "people_removed": [], "documents_added": ["title"]
 - `state` is `closed`, `loading` or `open`. `progress` is `{"done": 3, "total": 9}` while loading. `admin` is set when open: the first
   active admin in manifest order, whose token the page uses for the board. `error` is the last failed load in one safe sentence. `unread` lists documents that
   could not be read (`{"path", "reason"}`); the rest of the company still opens, and `reset` does not count them as a failure.
+- **What counts as loaded:** `unread` is only for a document that cannot be parsed (`UnsupportedDocument`, `DocumentTooLarge`). The sync report hides every other
+  exception in `failed`, a `FolderChanged` too, so any other failure, and any `in_flight` document, makes the load or reset fail. A first load that fails
+  leaves the company closed. After a hard kill a document can stay marked as loading until its lease ends, so companies use the shortest lease
+  (60 s) and the message says to try again in a minute.
+- `progress` counts different paths, because a new document is fetched twice. When the demo stops, a running load is cancelled and awaited.
 - `stored` without `folder` is a company whose folder is gone: it can only be deleted.
 - Errors: unknown slug 404; not open under `/c/` 404; load with problems 422; load while loading, or with another fingerprint, 409; delete
   while loading 409. `detail` is one sentence the page can show.
@@ -117,7 +135,7 @@ changes: {"people_added": [], "people_removed": [], "documents_added": ["title"]
 - `TrustedHostMiddleware` and the request guard wrap the outer app, so they cover `/c/...` too. The strict CSP is unchanged.
 
 CLI, for a look without the page: `nkrag company list`, `nkrag company check <slug or folder>` (exit 1 when there are problems),
-`nkrag company delete <slug> --yes`. Like `demo`, they build their own settings.
+`nkrag company delete <slug> --yes`. Like `demo`, they build their own settings and are exempt in the CLI callback.
 
 ## 5. The page
 
@@ -147,17 +165,24 @@ id. More than about eight people make the cabinet scroll sideways inside its fra
 `companies/marlow-street-theatre/`, hand-written and different in shape: 6 people, 9 or 10 short documents with an invented fact or two each, nested groups, a
 folder inside a folder that adds a group, an owner, one document for everyone, and one draft with no rule that nobody can open. Its admin is `nora`. It also has a
 `sam`, who is not an admin, because the same id in two companies is what isolation has to survive. Restricted documents carry canary strings, as in the sample.
+Folder names must not be ones `.gitignore` ignores at any depth (`reports`, `models`, `build`, `dist`).
+
+`companies/README.md` is how a person adds a company: the layout, a small complete `acl.yaml` to copy, what each rule means in one line, and what "no rule"
+means. It says plainly that this folder is not committed, but that a checkout inside OneDrive is uploaded by OneDrive, and shows `COMPANIES_DIR` for a folder
+elsewhere.
 
 ## 7. Acceptance
 
 1. With both companies open, for every person, both ways: a token of one company gets 401 in the other; no answer, citation, board, check or error of one contains a
    canary, title or id of the other. `sam` is an admin in one and gets 403 on the other's board.
 2. The check's access equals a hand-written oracle for both companies, and equals the live board after opening.
-3. An edit after the check makes `load` answer 409 and change nothing; an edit after opening makes `reset` answer 409 and change nothing.
+3. An edit after the check makes `load` answer 409 and change nothing; an edit after opening makes `reset` answer 409 and change nothing. An edit in the middle of a
+   load makes the load fail, not open half of it. `/c/<slug>/admin/sync` is 404, and no company can ever be loaded from another one's folder.
 4. A document without a rule is listed under "nobody" and nobody can open it. A malformed manifest cannot be opened, and one that breaks after opening changes nothing.
 5. Revoke, close the process, open again with a new OpenFGA store: the revocation still holds, every other grant is back.
 6. Delete removes the database and the store, leaves the folder, leaves the other company working, and old tokens get 401 after opening again.
-7. Integration test for 1, 5 and 6 on the real Postgres and OpenFGA, with its own prefix.
+7. Integration test for 1, 5 and 6 on the real Postgres and OpenFGA, with its own namespace, and with `OPENFGA_STORE_ID` of another store exported: that
+   store is unchanged afterwards.
 8. In Chrome: open the theatre from the menu, ask, take a key, put it back, edit the manifest, see the change, load it, delete the data, go back to the
    sample. No console or CSP message, no sideways page scroll at 360 px, and the sample's first screen at 1440x900 still shows Farah's salary row.
 9. The four gates pass.
