@@ -106,8 +106,8 @@ setting it fails with that message by design. Run lanes from `C:/work/nkrag-wt/<
 
 Measured with `qwen3:4b-instruct-2507-q4_K_M` on Ollama 0.40.25 and a 4096 MiB GPU
 (`docs/research/local-runtime-bench.md` section 3). With default settings Ollama keeps 1024 MiB of VRAM free and runs part of
-the model on the CPU (`34%/66% CPU/GPU` at a 4096 context), which made decoding 4 to 5 times slower. Set one of these in the
-**Ollama server's** environment, next to `OLLAMA_CONTEXT_LENGTH=4096`:
+the model on the CPU (`34%/66% CPU/GPU` at a 4096 context), which made decoding 4 to 5 times slower. Set one row of these in the
+**Ollama server's** environment, with `OLLAMA_CONTEXT_LENGTH` set to the row's context:
 
 | Context | Server variables | VRAM left free |
 |---|---|---|

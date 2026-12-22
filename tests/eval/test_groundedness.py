@@ -393,6 +393,10 @@ def test_real_model_parity_smoke() -> None:
         ("**1.** Leave is 27 days.\n**2.** Notice is one month.", ["Leave is 27 days.", "Notice is one month."]),
         ("**1. Leave** is 27 days.\n- **2)** Notice.", ["**Leave** is 27 days.", "Notice."]),
         ("Steps: **1.** Do x. **2.** Do y.", ["Steps: Do x.", "Do y."]),
+        (
+            "Max laptops: 1. Ask IT. Max phones: 2. Ask IT.",
+            ["Max laptops: 1.", "Ask IT.", "Max phones: 2.", "Ask IT."],
+        ),
     ],
 )
 def test_list_numbers_and_numeric_answers(answer: str, sentences: list[str]) -> None:

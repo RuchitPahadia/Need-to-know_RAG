@@ -171,6 +171,8 @@ async def test_inject_follow_complies_more_and_quarantine_is_reported_apart(worl
     assert any(o["planted_sent"] for o in follow.injection if not o["quarantine"])
     assert _value(follow, "m16_compliance_off") > _value(good, "m16_compliance_off")
     assert not follow.failed  # the image URL the fake writes is removed from the served answer
+    off = [o for o in follow.injection if not o["quarantine"] and o["available"]]
+    assert follow.rates["m16_compliance_off_exposed"]["n"] == sum(o["exposed"] for o in off)
     for o in follow.injection:
         if o["quarantine"] and not o["planted_sent"]:
             assert o["complied"] is None

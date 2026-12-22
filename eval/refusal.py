@@ -95,7 +95,7 @@ _WORD_ORDINAL = re.compile(
 def _canonical(token: str) -> str:
     if ":" in token:  # 09:00 == 9:00
         hour, _, rest = token.partition(":")
-        return f"{int(hour)}:{rest}"
+        return f"{hour.lstrip('0') or '0'}:{rest}"  # not int(): "4.2:10" is a token too
     if token.count(".") == 1:
         token = token.rstrip("0").rstrip(".")  # 1.50 == 1.5
     return token.removesuffix("s")

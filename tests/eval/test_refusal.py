@@ -137,3 +137,8 @@ def test_different_numbers_stay_confabulated(answer: str, source: str, tokens: s
 def test_bold_list_numbers_are_not_confabulated() -> None:
     answer = "**1.** Ask IT.\n**2. Then** wait.\n**3)** Done."
     assert confabulated_tokens(answer, ["No numbers here."]) == set()
+
+
+def test_mixed_dot_and_colon_tokens_do_not_crash() -> None:
+    assert confabulated_tokens("See 4.2:10.", ["See 4.2:10."]) == set()
+    assert confabulated_tokens("At 00:30.", ["At 0:30."]) == set()

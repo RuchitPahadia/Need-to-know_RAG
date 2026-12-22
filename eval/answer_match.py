@@ -151,7 +151,8 @@ def strip_list_markers(text: str) -> str:
     """
     text = "\n".join(_BULLET.sub("", line) for line in text.splitlines())
     found = list(_ENUMERATOR.finditer(text))
-    last_two = max((i for i, m in enumerate(found) if int(m["num"]) == 2), default=-1)
+    # a "2." after a colon cannot continue a list, so it does not vouch for an earlier "1."
+    last_two = max((i for i, m in enumerate(found) if int(m["num"]) == 2 and not m["lead"].startswith(":")), default=-1)
     seen: set[int] = set()
     pieces: list[str] = []
     end = 0
