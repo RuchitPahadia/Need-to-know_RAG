@@ -6,6 +6,7 @@ Kept out of `cli/main.py` so the commands stay thin and every piece is testable 
   error path; failures are generic ("LLM unavailable").
 * Anything shown on a terminal that came from a document or a model goes through `clean_text` first: `core.answer.
   sanitize` makes model output inert as markdown/HTML, but it does not remove terminal escape sequences.
+* Redirected output on Windows is UTF-8 (`use_utf8_output`), so a non-ANSI character cannot crash a command.
 * The bench talks to exactly the endpoint `OpenAICompatLLM` validated (loopback unless LLM_ALLOW_REMOTE), with the
   same hardened client settings (no proxies from the environment, no redirects).
 """
@@ -14,7 +15,10 @@ from __future__ import annotations
 
 import json
 import math
+import os
+import re
 import statistics
+import sys
 import time
 import unicodedata
 from collections.abc import Callable, Sequence
@@ -34,6 +38,7 @@ from core.types import ChunkHit
 
 BENCH_QUESTION = "How many vacation days does a new employee get per year?"
 MAX_STREAM_BYTES = 1_048_576
+MAX_ERROR_BYTES = 8_192  # only scanned for the context-size error, never printed
 # Bidirectional-override characters can visually reorder a line; they are format (Cf) characters, not controls.
 _BIDI = frozenset("\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069\u200e\u200f\u061c\u2028\u2029")
 
@@ -44,6 +49,18 @@ _BIDI = frozenset("\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069\u200e\
 def clean_text(text: str) -> str:
     """Drop control characters (ESC, CR, C1, NUL...) and bidi overrides; keep newline and tab."""
     return "".join(ch for ch in text if ch in "\n\t" or (unicodedata.category(ch) != "Cc" and ch not in _BIDI))
+
+
+def use_utf8_output() -> None:
+    """Windows gives a redirected stream the ANSI code page, which cannot encode much of what a document or a model
+    says. Switch redirected stdout/stderr to UTF-8. Consoles are left alone, as is an explicit PYTHONIOENCODING."""
+    if sys.platform != "win32" or os.environ.get("PYTHONIOENCODING"):
+        return
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if reconfigure is not None and not stream.isatty():
+            # "replace": model JSON can carry lone surrogates, which strict UTF-8 rejects.
+            reconfigure(encoding="utf-8", errors="replace")
 
 
 def settings_error_lines(exc: ValidationError) -> list[str]:
@@ -121,6 +138,9 @@ async def llm_check(settings: Settings, *, transport: httpx.AsyncBaseTransport |
         except LLMUnavailable:
             return CheckResult(False, (*lines, "FAILED: LLM server unreachable or unusable"), _dedupe(warnings))
         warnings.extend(check.warnings)
+        offload = await llm.gpu_offload_warning()
+        if offload:
+            warnings.append(offload)
         lines.extend(_check_lines(check))
         return CheckResult(check.model_available, tuple(lines), _dedupe(warnings))
     finally:
@@ -169,12 +189,13 @@ def format_answer(
 @dataclass(frozen=True)
 class BenchRun:
     total_s: float
-    ttft_s: float | None  # time to the first streamed token: the prefill estimate
+    ttft_s: float | None  # time to the first streamed token: queueing, prompt processing and overhead
     prompt_tokens: int | None
     completion_tokens: int | None
 
     @property
-    def prefill_tps(self) -> float | None:
+    def to_first_token_tps(self) -> float | None:
+        """Prompt tokens per second of time to first token. Lower than the server's pure prefill rate."""
         if self.ttft_s is None or self.ttft_s <= 0 or not self.prompt_tokens:
             return None
         return self.prompt_tokens / self.ttft_s
@@ -195,6 +216,7 @@ class BenchSummary:
     chunk_chars: int
     model: str
     prompt_tokens: int | None
+    failure_notes: tuple[str, ...] = ()  # fixed text explaining the failed runs; never any server text
 
     @property
     def ok(self) -> bool:
@@ -255,9 +277,28 @@ def _delta_text(event: dict[str, Any]) -> str:
         return ""
 
 
+async def _explain_http_error(response: httpx.Response) -> str:
+    """Fixed text for a non-200 reply. The body is read (capped) only to recognise the context-size error."""
+    status = response.status_code
+    if status != 400:
+        return f"HTTP {status} from the server"
+    raw = b""
+    async for part in response.aiter_bytes():
+        raw += part
+        if len(raw) >= MAX_ERROR_BYTES:
+            break
+    if re.search(rb"exceed[^\n]{0,80}context", raw[:MAX_ERROR_BYTES], re.IGNORECASE):
+        return (
+            "HTTP 400: the prompt is longer than the server's context window; lower --sources or --chunk-chars, "
+            "or raise the server context (OLLAMA_CONTEXT_LENGTH, llama-server -c)"
+        )
+    return "HTTP 400: the server rejected the request (check LLM_MODEL, LLM_JSON_MODE, LLM_SEND_REASONING_EFFORT)"
+
+
 async def _one_run(
     client: httpx.AsyncClient, url: str, body: dict[str, Any], timeout_s: float, clock: Callable[[], float]
-) -> BenchRun | None:
+) -> BenchRun | str:
+    """One timed request, or the (fixed, content-free) reason it failed."""
     started = clock()
     ttft: float | None = None
     usage: dict[str, Any] = {}
@@ -265,11 +306,11 @@ async def _one_run(
     try:
         async with client.stream("POST", url, json=body, timeout=timeout_s) as response:
             if response.status_code != 200:
-                return None
+                return await _explain_http_error(response)
             async for line in response.aiter_lines():
                 received += len(line)
                 if received > MAX_STREAM_BYTES:
-                    return None
+                    return "the reply was too large"
                 done, event = _parse_stream_line(line)
                 if done:
                     break
@@ -279,8 +320,10 @@ async def _one_run(
                     ttft = clock() - started
                 if isinstance(event.get("usage"), dict):
                     usage = event["usage"]
+    except httpx.TimeoutException:
+        return "the request timed out (LLM_TIMEOUT_S)"
     except (httpx.HTTPError, OSError):
-        return None
+        return "could not talk to the server"
     return BenchRun(
         total_s=clock() - started,
         ttft_s=ttft,
@@ -299,34 +342,38 @@ async def bench_llm(
     transport: httpx.AsyncBaseTransport | None = None,
     clock: Callable[[], float] = time.perf_counter,
 ) -> BenchSummary:
-    """Time `runs` identical, production-shaped chat requests (the body `OpenAICompatLLM.build_request` produces for
-    `sources` synthetic chunks of `chunk_chars`), streamed so the time to first token separates prefill from decode.
+    """Time `runs` production-shaped chat requests (the body `OpenAICompatLLM.build_request` produces for `sources`
+    synthetic chunks of `chunk_chars`), streamed so the time to first token is separated from decode. Every request
+    gets a fresh body with its own nonce, as in production, so the server's prompt cache cannot answer the prefill.
     `warmup` extra requests load the model and are discarded. Raises ValueError if the egress rule rejects the
     endpoint. Output is numbers only: no prompt, no reply."""
     llm = make_llm(settings, transport=transport)
-    body = llm.build_request(BENCH_QUESTION, synthetic_sources(sources, chunk_chars))
-    body["stream"] = True
-    body["stream_options"] = {"include_usage": True}
+    chunks = synthetic_sources(sources, chunk_chars)
     url = f"{str(httpx.URL(settings.llm_base_url)).rstrip('/')}/chat/completions"
     headers = {"Authorization": f"Bearer {settings.llm_api_key.get_secret_value()}"} if settings.llm_api_key else {}
     results: list[BenchRun] = []
     failures = 0
+    notes: dict[str, None] = {}  # ordered, de-duplicated
     try:
         async with httpx.AsyncClient(
             transport=transport, trust_env=False, follow_redirects=False, headers=headers
         ) as client:
             for i in range(warmup + runs):
+                body = llm.build_request(BENCH_QUESTION, chunks)
+                body["stream"] = True
+                body["stream_options"] = {"include_usage": True}
                 outcome = await _one_run(client, url, body, settings.llm_timeout_s, clock)
                 if i < warmup:
                     continue
-                if outcome is None:
+                if isinstance(outcome, str):
                     failures += 1
+                    notes[outcome] = None
                 else:
                     results.append(outcome)
     finally:
         await llm.aclose()
     prompt_tokens = next((r.prompt_tokens for r in results if r.prompt_tokens), None)
-    return BenchSummary(tuple(results), failures, sources, chunk_chars, llm.model, prompt_tokens)
+    return BenchSummary(tuple(results), failures, sources, chunk_chars, llm.model, prompt_tokens, tuple(notes))
 
 
 def _median(values: list[float]) -> float | None:
@@ -343,18 +390,20 @@ def format_bench(summary: BenchSummary) -> list[str]:
         f" (~{summary.prompt_tokens if summary.prompt_tokens is not None else 'unknown'} prompt tokens),"
         f" {len(summary.runs)} ok / {summary.failures} failed run(s)"
     )
+    notes = [f"failed: {note}" for note in summary.failure_notes]
     if not summary.runs:
-        return [head, "no successful runs"]
+        return [head, "no successful runs", *notes]
     totals = [r.total_s for r in summary.runs]
     ttfts = [r.ttft_s for r in summary.runs if r.ttft_s is not None]
-    prefill = [r.prefill_tps for r in summary.runs if r.prefill_tps is not None]
+    to_first = [r.to_first_token_tps for r in summary.runs if r.to_first_token_tps is not None]
     decode = [r.decode_tps for r in summary.runs if r.decode_tps is not None]
     completion = [float(r.completion_tokens) for r in summary.runs if r.completion_tokens is not None]
     return [
         head,
         f"latency  p50 {percentile(totals, 0.5):.2f} s   p95 {percentile(totals, 0.95):.2f} s",
         f"time to first token  p50 {_fmt(_median(ttfts), 's', 2)}",
-        f"prefill  {_fmt(_median(prefill), 'tok/s', 0)} (median)",
+        f"prompt tokens / time to first token  {_fmt(_median(to_first), 'tok/s', 0)} (median; not pure prefill)",
         f"decode   {_fmt(_median(decode), 'tok/s')} (median)",
         f"completion tokens  median {_fmt(_median(completion), '', 0)}",
+        *notes,
     ]

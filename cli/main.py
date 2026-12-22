@@ -168,13 +168,7 @@ async def _ask(settings: Settings, user: str, question: str, k: int) -> tuple[An
     from core.services import open_services
 
     async with open_services(settings, need_llm=True) as services:
-        try:
-            answer = await services.answers.answer(user, question, k)
-        finally:
-            # open_services never closes the LLM's HTTP client; do it here so the loop shuts down cleanly.
-            aclose = getattr(services.llm, "aclose", None)
-            if aclose is not None:
-                await aclose()
+        answer = await services.answers.answer(user, question, k)
         model = getattr(services.llm, "model", None)
         return answer, str(getattr(services.llm, "name", "unknown")), model if isinstance(model, str) else None
 
@@ -193,6 +187,7 @@ def ask(
     from core.llm import LLMUnavailable
     from core.llm_local import security_warnings
 
+    llm_tools.use_utf8_output()
     settings = _settings_or_fail()
     question = question.strip()
     if not question or len(question) > MAX_QUESTION_CHARS:
@@ -230,6 +225,7 @@ def llm_check() -> None:
     """Check the configured LLM server: reachable, model pulled, and warn about risky settings. Exit 1 if not ready."""
     from cli import llm_tools
 
+    llm_tools.use_utf8_output()
     result = run(llm_tools.llm_check(_settings_or_fail()))
     for line in result.lines:
         typer.echo(line)

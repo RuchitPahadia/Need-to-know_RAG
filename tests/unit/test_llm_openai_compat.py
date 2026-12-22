@@ -71,7 +71,9 @@ def completion(
 
 
 def reply(refused: bool = False, answer: str = "Sixteen weeks [S1].", citations: list[str] | None = None) -> str:
-    return json.dumps({"refused": refused, "answer": answer, "citations": ["S1"] if citations is None else citations})
+    return json.dumps(
+        {"a_refused": refused, "b_answer": answer, "c_citations": ["S1"] if citations is None else citations}
+    )
 
 
 class Recorder:
@@ -126,15 +128,15 @@ async def test_request_shape() -> None:
     assert fmt["json_schema"]["name"] == "answer"
     assert fmt["json_schema"]["strict"] is True
     schema = fmt["json_schema"]["schema"]
-    assert list(schema["properties"]) == ["refused", "answer", "citations"]
-    assert schema["required"] == ["refused", "answer", "citations"]
+    assert list(schema["properties"]) == ["a_refused", "b_answer", "c_citations"]
+    assert schema["required"] == ["a_refused", "b_answer", "c_citations"]
     assert schema["additionalProperties"] is False
-    assert schema["properties"]["citations"]["items"]["enum"] == ["S1", "S2"]
-    assert schema["properties"]["citations"]["maxItems"] == 2
+    assert schema["properties"]["c_citations"]["items"]["enum"] == ["S1", "S2"]
+    assert schema["properties"]["c_citations"]["maxItems"] == 2
     system = body["messages"][0]
     assert system["role"] == "system"
     assert body["messages"][1]["role"] == "user"
-    assert '"refused"' in system["content"]  # the schema text is embedded in the prompt too
+    assert '"a_refused"' in system["content"]  # the schema text is embedded in the prompt too
     assert "NONCE123" in system["content"]
 
 
@@ -153,7 +155,7 @@ async def test_prompt_structure_and_sandwich() -> None:
 
 async def test_zero_sources_schema_has_no_enum() -> None:
     schema = make(Recorder()).build_request(QUESTION, [])["response_format"]["json_schema"]["schema"]
-    citations = schema["properties"]["citations"]
+    citations = schema["properties"]["c_citations"]
     assert citations["maxItems"] == 0
     assert "enum" not in citations["items"]
     assert "enum" not in citations
@@ -192,6 +194,17 @@ async def test_delimiters_in_chunks_titles_and_question_cannot_forge_blocks() ->
     assert ">>>>" not in user
 
 
+async def test_wire_names_sort_into_the_intended_order_and_map_back() -> None:
+    """Ollama emits properties alphabetically (P1-N), so the sorted order must be refused, answer, citations."""
+    body = make(Recorder()).build_request(QUESTION, [src()])
+    names = list(body["response_format"]["json_schema"]["schema"]["properties"])
+    assert sorted(names) == names == ["a_refused", "b_answer", "c_citations"]
+    # A reply in the grammar's (sorted) order is read back into the unchanged DraftAnswer fields.
+    content = json.dumps({"c_citations": ["S2"], "b_answer": "Text [S2].", "a_refused": False}, sort_keys=True)
+    draft = await make(Recorder(completion(content))).answer(QUESTION, [src(1), src(2)])
+    assert (draft.text, draft.cited_handles, draft.refused, draft.outcome) == ("Text [S2].", ("S2",), False, "ok")
+
+
 async def test_flagged_chunks_get_a_marker_only_when_enabled() -> None:
     flagged, clean = src(1, injection=0.9), src(2, injection=0.1)
     user = user_message(make(Recorder()).build_request(QUESTION, [flagged, clean]))
@@ -225,7 +238,7 @@ async def test_guess_policy_sends_no_documents() -> None:
     llm = make(Recorder(), policy="guess")
     body = llm.build_request(QUESTION, [src(text=MARKER)])
     assert MARKER not in json.dumps(body)
-    assert body["response_format"]["json_schema"]["schema"]["properties"]["citations"]["maxItems"] == 0
+    assert body["response_format"]["json_schema"]["schema"]["properties"]["c_citations"]["maxItems"] == 0
 
 
 async def test_authorization_header_only_with_a_key() -> None:
@@ -261,13 +274,14 @@ async def test_refused_is_a_verdict_not_text() -> None:
     [
         "not json at all",
         "",
-        '{"refused": false, "answer": "cut off',
+        '{"a_refused": false, "b_answer": "cut off',
         "[1, 2, 3]",
-        '{"refused": "yes", "answer": "x", "citations": []}',
-        '{"answer": "no refused field", "citations": []}',
-        '{"refused": false, "answer": 5, "citations": []}',
-        '{"refused": false, "answer": "x", "citations": "S1"}',
-        '{"refused": false, "answer": "   ", "citations": []}',
+        '{"a_refused": "yes", "b_answer": "x", "c_citations": []}',
+        '{"b_answer": "no refused field", "c_citations": []}',
+        '{"a_refused": false, "b_answer": 5, "c_citations": []}',
+        '{"a_refused": false, "b_answer": "x", "c_citations": "S1"}',
+        '{"refused": false, "answer": "x", "citations": ["S1"]}',
+        '{"a_refused": false, "b_answer": "   ", "c_citations": []}',
         "{" * 5000,
     ],
 )
@@ -583,8 +597,8 @@ async def test_leak_marker_never_reaches_logs_exceptions_or_drafts(
 ) -> None:
     caplog.set_level(logging.DEBUG)
     echoes = [
-        f'{{"refused": false, "answer": "{MARKER} and then it breaks',  # JSONDecodeError (doc = whole body)
-        json.dumps({"refused": f"yes {MARKER}", "answer": MARKER, "citations": [MARKER]}),  # pydantic error
+        f'{{"a_refused": false, "b_answer": "{MARKER} and then it breaks',  # JSONDecodeError (doc = whole body)
+        json.dumps({"a_refused": f"yes {MARKER}", "b_answer": MARKER, "c_citations": [MARKER]}),  # pydantic error
     ]
     drafts: list[DraftAnswer] = []
     with structlog.testing.capture_logs() as logs:

@@ -34,17 +34,22 @@ These are the decisions D1-D16, D18 and D19 of the plan; D17 is stated separatel
    every eval report header carries them. The choice rests on a shortlist signal only (the report's finding 1: a vendor
    summarisation leaderboard, not cited-QA evidence); whether this model beats a no-documents guess on this corpus is open and
    is measured in the LLM pass.
-- **D3. Output contract:** `response_format` with a strict `json_schema` (properties `refused`, `answer`, `citations`;
-   `citations.items.enum` = the handles issued for this request; zero sources gives `maxItems: 0` and no enum), schema text also
+- **D3. Output contract:** `response_format` with a strict `json_schema` (properties `a_refused`, `b_answer`, `c_citations`;
+   Ollama emits schema properties alphabetically, not in declaration order (measured in P1-N), so the prefixes make the model
+   write the refusal verdict first; `c_citations.items.enum` = the handles issued for this request; zero sources gives `maxItems: 0` and no enum), schema text also
    embedded in the prompt, temperature 0, fixed seed. The schema guarantees **shape, not faithfulness**; the server-side handle
-   check stays the real guard. Live behaviour of strict `json_schema` on Ollama `/v1` was read from source only: **to be verified
-   in P1-N**, with `llm_json_mode` or native `/api/chat` `format` as fallbacks.
+   check stays the real guard. P1-N verified strict `json_schema` on Ollama `/v1`; the replies are mapped back to
+   `refused`, `answer`, `citations` internally. `llm_json_mode` and native `/api/chat` `format` remain the fallbacks.
 - **D4. Thinking control:** send `reasoning_effort:"none"` (setting `llm_send_reasoning_effort`, default on); the parser
    tolerates `<think>` blocks, a lone leading `</think>` and code fences. **To be verified in P1-N.**
 - **D5. Context budget:** supported default context 4096 tokens. The effective `max_sources` and `require_citations` are derived
    in `core/services.assemble()` from the llm object (not from the provider string): `StubLLM` is never trimmed. Trimming
    happens after quarantine and before handles are issued, so the audit's returned document ids stay exact. The KV-cache and
-   VRAM arithmetic (about 3.7 of 4.0 GiB at 4k) is derived, not measured: **to be verified in P1-N.**
+   VRAM arithmetic (about 3.7 of 4.0 GiB at 4k) was derived; measurements are in
+   [the runtime bench](../research/local-runtime-bench.md). A prompt longer than the context is not silently truncated: Ollama
+   answers HTTP 400 (measured in P1-N), which surfaces as `LLMUnavailable`. A prompt that fits but leaves too little room
+   to generate can still trigger a silent context shift (the older half of the context is dropped), which the count-only
+   near-context warning exists to flag.
 - **D6. Refusal and citations:** `refused=true` maps to the byte-identical `NO_ACCESS_MESSAGE` with no citations, so the
    zero-hit and model-refusal responses stay text-indistinguishable (T3, T6). An uncited, non-refused answer is returned
    uncited (and counted in a log) unless `llm_require_citations=True`, which defaults to **False**; the measured uncited rate
