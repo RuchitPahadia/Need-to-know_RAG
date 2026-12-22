@@ -1,8 +1,12 @@
 """Benchmark the optional ONNX injection detector against the in-repo TF-IDF model (plan D14, lane P4-N).
 
     uv run python scripts/bench_detectors.py calibrate --model-dir <dir> --revision <sha> --cache-dir <dir>
+                                                       --expect-sha256 <sha256>
     uv run python scripts/bench_detectors.py score     --model-dir <dir> --revision <sha> --cache-dir <dir>
+                                                       --expect-sha256 <sha256>
     uv run python scripts/bench_detectors.py report    --cache-dir <dir>
+
+(Each command is one line; `--expect-sha256` is the publisher's sha256 of model.onnx, in either case.)
 
 `calibrate` reads the validation split only and freezes every threshold. `score` runs each model once over the test
 items and the test chunks; raw probabilities are appended to the cache, so nothing is inferred twice. `report` loads
