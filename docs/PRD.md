@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | Status | Draft v1 (Phase 1) |
-| Last updated | 2026-12-20 |
+| Last updated | 2026-12-22 |
 | Related | [ARCHITECTURE](ARCHITECTURE.md) · [THREAT_MODEL](THREAT_MODEL.md) · [EVALUATION](EVALUATION.md) · [ROADMAP](ROADMAP.md) |
 
 ## 1. Problem
@@ -51,7 +51,8 @@ are the product they are evaluating.
 - G1. **Zero permission leaks** across a red-team suite of ≥ 500 probes per eval run (hard CI gate).
 - G2. Useful answers: gold-document recall@5 ≥ 0.90 under permission filtering on the synthetic corpus.
 - G3. Revocation takes effect **on the very next query** after the revocation API returns.
-- G4. Runs entirely locally with **no API keys** (stub LLM, local embeddings, Docker compose).
+- G4. Runs entirely locally with **no API keys** (stub LLM or an optional local model, local embeddings; Docker compose or
+  the [Windows no-Docker stand-in](WINDOWS.md)).
 - G5. Pluggable at the three seams that change most: document source, embedder, LLM.
 - G6. Reproducible numbers: `make up && make seed && make eval` produces the README table.
 
@@ -75,7 +76,7 @@ are the product they are evaluating.
 | US-6 | security admin | an audit trail of which documents were returned to whom | I can answer "did anyone see the layoff plan?" | `query_audit` row per query: user, time, returned doc IDs; no question text by default |
 | US-7 | document owner | new or edited documents to become searchable quickly | answers aren't stale | Freshness within NFR-3 |
 | US-8 | platform engineer | to add a new document source without touching retrieval code | connectors are cheap | Implement `DocumentSource` (4 methods); no other module changes |
-| US-9 | platform engineer | to run everything locally with no API keys | I can develop and demo offline | `make up && make seed && make eval` passes with `ANTHROPIC_API_KEY` unset |
+| US-9 | platform engineer | to run everything locally with no API keys | I can develop and demo offline | `make up && make seed && make eval` (or `uv run nkrag eval` on the Windows stand-in) passes with no API key set |
 | US-10 | hiring manager | to see measured leak rate, recall and revocation latency | I can judge the engineering | README table generated from `eval/results/latest.md` |
 
 ## 5. Functional requirements
@@ -94,8 +95,8 @@ are the product they are evaluating.
 | FR-10 | Default-deny: a document with no tuples, an unknown principal or a failed authz call results in no access (fail closed). | Must |
 | FR-11 | Re-ingestion is idempotent; deleted source documents are tombstoned and excluded from retrieval immediately. | Must |
 | FR-12 | Per-query audit record (`query_audit`) without question text by default. | Should |
-| FR-13 | LLM behind an `LLM` interface; default stub (returns retrieved chunks as the answer); Claude adapter used only when `ANTHROPIC_API_KEY` is set and `LLM_PROVIDER=claude`. | Must (stub), Should (Claude) |
-| FR-14 | Prompt-injection screening of chunks (heuristic baseline in v1, fine-tuned classifier in week 5). | Should |
+| FR-13 | LLM behind an `LLM` interface; default stub (returns retrieved chunks as the answer); `LLM_PROVIDER=openai_compat` uses a local model on loopback with no key; the Claude adapter is optional and remote, used only when `ANTHROPIC_API_KEY` is set and `LLM_PROVIDER=claude`. | Must (stub), Should (local), Could (Claude) |
+| FR-14 | Prompt-injection screening of chunks: regex heuristic by default, with an optional TF-IDF + LogReg model. No transformer was fine-tuned. | Should |
 | FR-15 | Evaluation harness: synthetic corpus, red-team cases, `make eval` writing `eval/results/latest.md`. Fails if leak rate > 0. | Must |
 | FR-16 | Health and readiness endpoints (`/healthz`, `/readyz` checking DB, Redis, OpenFGA). | Must |
 
@@ -106,7 +107,7 @@ Reference hardware for all targets: a 4-core / 16 GB laptop or a 4 vCPU / 8 GB V
 | ID | Category | Target | How measured |
 |---|---|---|---|
 | NFR-1 | **Query latency** (retrieval + stub LLM) | **p50 ≤ 150 ms, p95 ≤ 400 ms** at 50k chunks / 2k documents, user can view ≤ 2k docs | `eval/latency.py`, 500 sequential queries, server-side timing |
-| NFR-2 | Query latency with Claude (week 4) | p95 time-to-first-token ≤ 2.0 s; p95 full answer ≤ 6 s | Same harness, streaming on |
+| NFR-2 | **Retired**, accepted by delegation, owner review outstanding (was a latency target for a Claude answer step that was never called) | None. [ADR-0015](adr/0015-rebaselined-eval-targets.md) reports the local model's latency and proposes a ceiling that is not enforced. There is no streaming, so time to first token is not measured by the eval | `nkrag eval --llm-pass` (M17) |
 | NFR-3 | **Index freshness** | Local source: change → searchable p95 ≤ **30 s** after a sync trigger (10-page doc). Drive (week 3): p95 ≤ **3 min** after the change in Drive (60 s Changes-API poll + queue + embed) | Timestamp source change → first query that retrieves the new text |
 | NFR-4 | **Revocation latency (direct)** | Enforced on the **next query**: 100% of post-revoke queries exclude the doc; wall-clock from revoke-200 to enforcement p99 ≤ **1 s** (expected ≈ 0, as there is no permission cache) | `eval/revocation.py`, 20 revocations |
 | NFR-5 | Revocation latency (source-originated, Drive) | p95 ≤ **2 min** from the permission change in Drive to enforcement | Week 3 |
@@ -114,7 +115,7 @@ Reference hardware for all targets: a 4-core / 16 GB laptop or a 4 vCPU / 8 GB V
 | NFR-7 | Retrieval quality | Gold-doc recall@5 ≥ 0.90; filtered-ANN vs exact top-10 overlap ≥ 0.95 | `make eval` |
 | NFR-8 | Ingestion throughput | ≥ 50 chunks/s end-to-end on CPU (parse + chunk + embed + write) | Worker metrics on the 50-doc corpus and a 2k-doc scale corpus |
 | NFR-9 | Scale envelope (v1) | 1M chunks / 50k docs per deployment; ≤ 5k viewable docs per user for the pre-filter path (fallback beyond, see ARCHITECTURE §6.4) | Week 6 scale test |
-| NFR-10 | **Cost** | Infra: single 4 vCPU / 8 GB VM (~$40–70/month at common cloud list prices). Stub LLM: $0 per query. Claude answer step: ≤ $0.025/query at the default model (`claude-opus-5-5`: ~3k input + ~400 output tokens ≈ $0.020). Cheaper option `claude-haiku-5-5` ≈ $0.0005/query | Token counts logged per query; priced from the model table at build time |
+| NFR-10 | **Cost** | Infra: single 4 vCPU / 8 GB VM (~$40–70/month at common cloud list prices). Stub LLM and local model: $0 per query (electricity only). The optional remote Claude provider is billed by its vendor and is off by default | No paid API is needed to run the service or the eval |
 | NFR-11 | Availability | Authz or DB unavailable → **fail closed** (HTTP 503, no partial results) | Fault-injection integration test |
 | NFR-12 | Security hygiene | No secrets in git; tokens at rest AES-256-GCM; no question/chunk text in logs | gitleaks pre-commit, log-capture test |
 | NFR-13 | Code quality | `ruff` + `mypy --strict` clean on `core/`; tests in CI on every push | GitHub Actions |
@@ -128,9 +129,9 @@ Reference hardware for all targets: a 4-core / 16 GB laptop or a 4 vCPU / 8 GB V
 | Revocation: next-query enforcement | 100% | same |
 | Revocation latency p95 | ≤ 1 s | same |
 | Query latency p95 (stub) | ≤ 400 ms | same |
-| Injection classifier precision / recall (week 5) | ≥ 0.95 / ≥ 0.90 on held-out set; regex baseline reported for comparison | same |
-| Answer accuracy (key-fact match, week 4) | ≥ 0.80 on answerable questions | same |
-| Test suite | green in CI; core coverage ≥ 85% | CI badge |
+| Injection classifier precision / recall (week 5) | ≥ 0.95 / ≥ 0.90 on held-out set; regex baseline reported for comparison. Measured 0.956 / 0.833 on 78 injections and 95 clean texts, so the recall target was missed | `classifier/RESULTS.md` |
+| Answer support (key-fact match, local model) | The earlier M8 target is retired (accepted by delegation, owner review outstanding). Report only; [ADR-0015](adr/0015-rebaselined-eval-targets.md) proposes floors that are not enforced | `eval/results/llm-*.md` |
+| Test suite | green in CI (configured, never run on GitHub); core coverage ≥ 85% | Local `uv run pytest` until CI runs |
 
 ## 8. Assumptions and open questions
 
@@ -139,7 +140,9 @@ Reference hardware for all targets: a 4-core / 16 GB laptop or a 4 vCPU / 8 GB V
 - **Q1.** For Google Drive (week 3): per-user OAuth or a Workspace service account with domain-wide
   delegation? The second fits a company index far better, but needs a Workspace admin. **Decided 2026-12-20:
   per-user OAuth (ADR-0011).**
-- **Q2.** Default Claude model: the code defaults to `claude-opus-5-5`; `claude-haiku-5-5` costs ~40× less per query.
-  The owner should decide this in week 4 using answer-accuracy numbers from the eval.
+- **Q2.** Which answer model? Accepted by delegation, owner review outstanding: a local Qwen3-4B-Instruct-2507 (4-bit) through Ollama
+  ([ADR-0013](adr/0013-local-first-free-llm-stack.md)), measured by the eval
+  ([report](../eval/results/llm-qwen3-4b-instruct-2507.md), one model, so this is not a comparison). The stub stays
+  the default. Whether to keep the optional Claude provider at all is the owner's decision.
 - **Q3.** Should admins be able to query "as" another user to debug ACLs? Deferred: it's an impersonation feature
   that needs its own audit trail.

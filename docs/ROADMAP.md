@@ -2,11 +2,11 @@
 
 | | |
 |---|---|
-| Last updated | 2026-12-20 |
-| Current position | Week 1–2 (foundation), being built in this session |
+| Last updated | 2026-12-22 |
+| Current position | Weeks 1–2 done. Week 3 is blocked on connector research. Weeks 4 and 5 were delivered in a changed, local-only form ([plan](plans/free-local-stack.md)). Week 6 is not started |
 
-Each week ends with a tagged commit, a green CI run and an updated `docs/STATUS.md`. "Exit criteria"
-are checked by tests or eval numbers, not by inspection.
+Each week is meant to end with a tagged commit, a green CI run and an updated `docs/STATUS.md`. CI is configured but has
+never run on GitHub, so no week has met that part. "Exit criteria" are checked by tests or eval numbers, not by inspection.
 
 ## Week 1: Foundation and walking skeleton (ingest side)
 **Milestone:** documents from a local folder are parsed, chunked, embedded, stored, and their ACLs mirrored into OpenFGA.
@@ -31,6 +31,8 @@ are checked by tests or eval numbers, not by inspection.
 **Exit:** leak rate 0 over ≥ 900 probes; revocation next-query enforcement 100%; recall@5 ≥ 0.90; CI green.
 
 ## Week 3: Google Drive connector
+**Status: blocked** on the connector permission-sync research ([FUTURE §4](FUTURE.md#4-open-research-connector-permission-sync)).
+
 **Milestone:** a real (test) Google Drive folder is indexed with its sharing permissions, and permission changes propagate.
 - Decide and record: per-user OAuth vs Workspace service account with domain-wide delegation (PRD Q1).
 - Port from Drive_Orchestrator: OAuth connect/callback with `state` CSRF protection, AES-256-GCM token storage
@@ -42,25 +44,38 @@ are checked by tests or eval numbers, not by inspection.
 
 **Exit:** NFR-3 (freshness p95 ≤ 3 min) and NFR-5 (source revocation p95 ≤ 2 min) measured on a test Drive; crypto tests ported.
 
-## Week 4: LLM answer step
-**Milestone:** grounded answers from Claude with validated citations, measured for accuracy and cost.
-- `ClaudeLLM` adapter (Anthropic Python SDK): authorized chunks as `document` blocks with citations enabled,
-  untrusted-data system prompt, streaming, refusal handling.
-- Citation validation (handles ⊆ authorized set), output sanitiser (links/images), token and cost logging.
-- Answer accuracy eval (key facts; optional LLM-as-judge with a fixed rubric, judged against gold docs).
-- Model choice decision (PRD Q2) with an accuracy/cost/latency table: `claude-opus-5-5` vs `claude-haiku-5-5`.
-- Re-run the red-team suite with Claude: injection cases now meaningful.
+## Week 4: LLM answer step (local model)
+**Status: done for a local model**, instead of the planned Claude adapter work. No paid API was called.
 
-**Exit:** M8 ≥ 0.80; leak rate still 0; cost per query reported; NFR-2 measured.
+**Milestone:** grounded answers from a local model with validated citations, measured for accuracy and latency.
+- `openai_compat` provider for Ollama / llama-server (loopback only), JSON-schema output, server-validated handles,
+  fail-closed 503 ([ADR-0013](adr/0013-local-first-free-llm-stack.md)). `ClaudeLLM` stays optional, off by default and
+  never called.
+- LLM-pass eval: key-fact answer support with control arms, refusal, citations, injection compliance, latency,
+  determinism, and HHEM groundedness (indicative) in place of an LLM-as-judge. A guarded Gemini judge is deferred.
+- Model: Qwen3-4B-Instruct-2507, 4-bit. One model was measured, so this is not a comparison.
+
+**Exit:** the old targets (M8 ≥ 0.80 and NFR-2) are retired by [ADR-0015](adr/0015-rebaselined-eval-targets.md), which
+reports the measured numbers and proposes floors that are not enforced. Accepted by delegation, owner review
+outstanding. Measured: 0 / 261 leaks; key facts present in 28 / 30 answers with retrieval
+([report](../eval/results/llm-qwen3-4b-instruct-2507.md)). Still outstanding: an owner-labelled answer set and a human
+read of the unanswerable-question answers.
 
 ## Week 5: Prompt-injection classifier
-**Milestone:** a fine-tuned small classifier flags injected chunks at ingest, with reported precision/recall.
-- Dataset per EVALUATION §5 (template-family split, hard negatives).
-- Fine-tune a small encoder (e.g. DeBERTa-v3-small) on CPU/Colab; calibrate the threshold on val; report test P/R/F1, PR curve.
-- Export to ONNX; score chunks in the worker; surface flags in responses; optionally exclude above a threshold.
-- Model card in `classifier/README.md` (data, limits, failure cases).
+**Status: done in a smaller form; the recall target was not met.**
 
-**Exit:** precision ≥ 0.95, recall ≥ 0.90 on held-out families; beats the heuristic baseline; ingest throughput still ≥ 50 chunks/s.
+**Milestone:** a small classifier flags injected chunks at ingest, with reported precision/recall.
+- Shipped: TF-IDF + logistic regression with windowed scoring, optional (`INJECTION_MODEL_PATH`); the regex heuristic
+  is the default. No transformer was fine-tuned (torch is not installed).
+- Benchmarked and **not adopted**: ProtectAI `deberta-v3-base-prompt-injection-v2` (ONNX, opt-in,
+  [results](../classifier/RESULTS-onnx.md)). The clearer finding is that it flagged fewer injections on their own:
+  26 / 60 against 47 / 60 for the regex + TF-IDF stack (post-hoc). It also flagged 231 / 500 benign chunks, but that
+  comes from one benign paragraph repeated by the chunk resampling and is not an estimate for other text.
+- Not run: Prompt Guard 2, PIGuard and NotInject.
+
+**Exit (targets: precision ≥ 0.95, recall ≥ 0.90):** precision 0.956, recall 0.833 on 78 held-out injections and 95
+clean texts ([results](../classifier/RESULTS.md)). It beats the regex (F1 0.890 against 0.323). The ingest throughput
+target (≥ 50 chunks/s) has no committed measurement. There is no model card file yet; data and limits are in `classifier/RESULTS.md`.
 
 ## Week 6: Minimal web UI and polish
 **Milestone:** a demo-able product with production hygiene.

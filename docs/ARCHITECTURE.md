@@ -3,7 +3,7 @@
 | | |
 |---|---|
 | Status | Draft v1 (Phase 1) |
-| Last updated | 2026-12-20 |
+| Last updated | 2026-12-22 |
 | Decisions | [docs/adr/](adr/) |
 
 ## 1. Design principles
@@ -42,7 +42,7 @@ flowchart LR
     subgraph Core["core/ (domain logic, no web or queue imports)"]
         RET[Retriever<br/>pre-filter + post-check]
         EMB[Embedder<br/>bge-small-en-v1.5]
-        LLM[LLM<br/>Stub / Claude]
+        LLM[LLM<br/>Stub / local model<br/>Claude opt-in]
         AZ[AuthzClient<br/>OpenFGA]
         VS[VectorStore<br/>pgvector]
         CH[Parser + Chunker]
@@ -81,7 +81,7 @@ flowchart LR
 | `worker/` | arq functions wrapping `core.ingest`; job bookkeeping in `ingestion_jobs` | Concurrency 2 (embedding is CPU-bound) |
 | `authz/` | `model.fga` + `model.fga.yaml` tests (run by the OpenFGA CLI) | Model is versioned; the API pins `authorization_model_id` |
 | `eval/` | Corpus generator, red-team cases, harness, results | Talks to the API over HTTP like a real client |
-| `classifier/` | Injection classifier (heuristic baseline now, fine-tuned model week 5) | |
+| `classifier/` | Injection detectors: regex heuristic (default), optional TF-IDF + LogReg model, optional ONNX scorer (benchmarked, not adopted) | No fine-tuned transformer; see `classifier/RESULTS*.md` |
 | `infra/` | docker compose: Postgres+pgvector, Redis, OpenFGA (+ its migration job) | |
 
 ## 3. Data model (PostgreSQL)
@@ -437,9 +437,19 @@ channel matters little for users who can see nearly everything). The scale path 
 
 ### 6.5 Answer assembly and citations
 
-- Chunks go to the LLM as delimited, numbered **untrusted data** blocks (`[S1] … [S5]`). With the Claude adapter they are
-  `document` blocks with citations enabled. The system prompt states that documents are data, not instructions.
-- The stub LLM returns the top chunks verbatim with their handles. No network, deterministic, used in tests and eval.
+Three providers sit behind the `LLM` interface (`LLM_PROVIDER`, ADR-0013):
+
+- **`stub`** (default) returns the top chunks verbatim with their handles. No network, deterministic, used in tests and
+  the main eval.
+- **`openai_compat`** talks to a local Ollama or `llama-server`; a non-loopback URL is refused unless explicitly
+  overridden. Each chunk is a numbered **untrusted data** block fenced by a per-request nonce, the system prompt states
+  that documents are data, not instructions, and the reply must match a JSON schema (refusal flag, answer, cited
+  handles) at temperature 0. An unusable reply is replaced by a fixed message. If the server cannot be reached,
+  `/query` fails closed with 503 and `Retry-After`.
+- **`claude`** (optional, remote, never called) sends the chunks as `document` blocks with citations enabled.
+
+Common to all of them:
+
 - After generation the server keeps only citation handles that map to the authorized chunk set; it
   builds each citation (`document_id`, `title`, `ordinal`, `page`, `snippet`) from its own rows, not
   from model text. Markdown links and images in the answer are stripped (exfiltration channel, T3).
@@ -537,7 +547,18 @@ class Embedder(Protocol):
     def embed_query(self, text: str) -> np.ndarray: ...
 
 
+@dataclass(frozen=True)
+class DraftAnswer:
+    text: str
+    cited_handles: tuple[str, ...]
+    refused: bool = False  # the model declined: the answer path replaces the text with NO_ACCESS_MESSAGE
+    outcome: str = "ok"  # ok | refused | invalid_output | truncated
+    completion_tokens: int | None = None
+
+
 class LLM(Protocol):
+    name: str
+
     async def answer(self, question: str, sources: Sequence[SourceChunk]) -> DraftAnswer: ...
 
 
