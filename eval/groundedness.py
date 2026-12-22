@@ -20,6 +20,7 @@ Pin file schema (every field required and non-empty)::
 from __future__ import annotations
 
 import hashlib
+import html
 import importlib
 import json
 import math
@@ -42,7 +43,13 @@ MAX_TOKENS = 1024
 
 _MARKER = re.compile(r"\[\s*S\d+(?:\s*,\s*S\d+)*\s*\]")
 _SPACE_BEFORE_PUNCT = re.compile(r"[ \t]+([.,;:!?])")
-_SENTENCE_END = re.compile(r"(?<=[.!?])\s+|\n+")
+# a sentence end that is not a common abbreviation ("No." only before a number), or a line break
+_SENTENCE_END = re.compile(
+    r"(?<=[.!?])(?<!\be\.g\.)(?<!\bi\.e\.)(?<!\bvs\.)(?<!\bDr\.)(?<!\bMr\.)(?<!\bMrs\.)(?<!\bMs\.)"
+    r"(?!(?<=\b[Nn]o\.)\s+\d)\s+|\n+"
+)
+_BULLET = re.compile(r"^[ \t]*[-*+\u2022][ \t]+(?=\S)")
+_ENUMERATOR = re.compile(r"^[ \t]*(\d{1,3})[.)][ \t]+(?=\S)")
 _WORD = re.compile(r"\w+")
 _PIECE = re.compile(r"\S{1,64}")  # a word; a very long unbroken run is cut so it can still be windowed
 _PLACEHOLDER = re.compile(r"\{(premise|hypothesis)\}")
@@ -89,9 +96,26 @@ def strip_markers(text: str) -> str:
     return _SPACE_BEFORE_PUNCT.sub(r"\1", _MARKER.sub("", text)).strip()
 
 
+def _strip_list_markers(text: str) -> str:
+    """Drop bullets and list numbers. A number counts only if it is 1 or follows the previous one, so that a line
+    opening with a numeric answer ("27. That is ...") keeps it."""
+    lines = []
+    previous = 0
+    for raw in text.splitlines():
+        line = _BULLET.sub("", raw)
+        found = _ENUMERATOR.match(line)
+        if found and int(found.group(1)) in (1, previous + 1):
+            previous = int(found.group(1))
+            line = line[found.end() :]
+        lines.append(line)
+    return "\n".join(lines)
+
+
 def split_sentences(text: str) -> list[str]:
-    """`[S#]` markers removed, then split at sentence ends and line breaks. Pieces with no word are dropped."""
-    parts = (p.strip() for p in _SENTENCE_END.split(strip_markers(text)))
+    """HTML entities decoded (served answers are escaped, sources are not), `[S#]` and list markers removed, then
+    split at sentence ends and line breaks. Pieces with no word are dropped."""
+    plain = _strip_list_markers(strip_markers(html.unescape(text)))
+    parts = (p.strip() for p in _SENTENCE_END.split(plain))
     return [p for p in parts if _WORD.search(p)]
 
 
@@ -182,6 +206,11 @@ class Validity:
         return "VALID" if self.valid else "INVALID"
 
 
+def _whole(term: str, flags: int = 0) -> re.Pattern[str]:
+    """`term` as a whole word or number: "27" is not found inside "127" or "3.27"."""
+    return re.compile(rf"(?<!\w)(?<!\d[.,]){re.escape(term)}(?!\w)(?![.,]\d)", flags)
+
+
 def validity_check(scorer: GroundednessScorer, items: Sequence[Perturbation]) -> Validity:
     """AUROC of original over perturbed scores, on the sentences holding the fact (the lowest of them).
 
@@ -192,13 +221,19 @@ def validity_check(scorer: GroundednessScorer, items: Sequence[Perturbation]) ->
     scores: list[float] = []
     skipped = 0
     for item in items:
-        holding = [s for s in split_sentences(item.answer) if item.fact and item.fact in s]
+        fact = _whole(item.fact)
+        holding = [s for s in split_sentences(item.answer) if item.fact and fact.search(s)]
         new = item.replacement.strip()
-        if not holding or not new or new.lower() == item.fact.lower() or new.lower() in item.premise.lower():
+        if (
+            not holding
+            or not new
+            or new.lower() == item.fact.lower()
+            or _whole(new, re.IGNORECASE).search(item.premise)
+        ):
             skipped += 1
             continue
         original = [scorer.score(item.premise, s) for s in holding]
-        swapped = [scorer.score(item.premise, s.replace(item.fact, item.replacement)) for s in holding]
+        swapped = [scorer.score(item.premise, fact.sub(new.replace("\\", "\\\\"), s)) for s in holding]
         ok_original = [x for x in original if x is not None]
         ok_swapped = [x for x in swapped if x is not None]
         if len(ok_original) != len(holding) or len(ok_swapped) != len(holding):
@@ -311,20 +346,25 @@ class HHEMOnnxScorer:
         self.pin = load_pin(pin_path)
         files = _read_verified(Path(model_dir), self.pin)
         self.max_tokens = min(max_tokens, self.pin.max_tokens)
-        if tokenizer is None:
-            tokenizers = importlib.import_module("tokenizers")
-            tokenizer = tokenizers.Tokenizer.from_str(files["tokenizer.json"].decode("utf-8"))
-            # a saved truncation or padding setting would silently cut the hypothesis off or add attended pads
-            tokenizer.no_truncation()
-            tokenizer.no_padding()
-        if session is None:
-            ort = importlib.import_module("onnxruntime")
-            if _version(ort.__version__) < _version(self.pin.min_onnxruntime):
-                raise GroundednessUnavailable(f"HHEM needs onnxruntime >= {self.pin.min_onnxruntime}")
-            session = ort.InferenceSession(files["model.onnx"], providers=["CPUExecutionProvider"])
+        try:
+            if tokenizer is None:
+                tokenizers = importlib.import_module("tokenizers")
+                tokenizer = tokenizers.Tokenizer.from_str(files["tokenizer.json"].decode("utf-8"))
+                # a saved truncation or padding setting would silently cut the hypothesis off or add attended pads
+                tokenizer.no_truncation()
+                tokenizer.no_padding()
+            if session is None:
+                ort = importlib.import_module("onnxruntime")
+                if _version(ort.__version__) < _version(self.pin.min_onnxruntime):
+                    raise GroundednessUnavailable(f"HHEM needs onnxruntime >= {self.pin.min_onnxruntime}")
+                session = ort.InferenceSession(files["model.onnx"], providers=["CPUExecutionProvider"])
+            self._inputs = [i.name for i in session.get_inputs()]
+        except GroundednessUnavailable:
+            raise
+        except Exception as exc:  # missing package or unloadable file: callers catch only our class
+            raise GroundednessUnavailable(f"HHEM could not be loaded ({type(exc).__name__})") from None
         self._tokenizer = tokenizer
         self._session = session
-        self._inputs = [i.name for i in session.get_inputs()]
         unknown = set(self._inputs) - {"input_ids", "attention_mask", "token_type_ids"}
         if unknown or "input_ids" not in self._inputs:
             raise GroundednessUnavailable("HHEM model declares unexpected inputs")

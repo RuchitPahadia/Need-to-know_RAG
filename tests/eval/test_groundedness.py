@@ -96,9 +96,37 @@ def test_markers_and_sentences() -> None:
     assert split_sentences("Pay is $18.4 million [S1, S2]. Leave is 27 days! [S3]\n- ok\n...") == [
         "Pay is $18.4 million.",
         "Leave is 27 days!",
-        "- ok",
+        "ok",
     ]
     assert split_sentences("[S1]") == []
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        "1. Leave is 27 days.\n2. Notice is one month. [S1]",
+        "1) Leave is 27 days.\n2) Notice is one month.",
+        "- Leave is 27 days.\n* Notice is one month.",
+        "  1. Leave is 27 days.\n\n  2. Notice is one month.",
+    ],
+)
+def test_list_markers_are_not_sentences(answer: str) -> None:
+    plain = "Leave is 27 days. Notice is one month."
+    sources = {"S1": plain}
+    assert split_sentences(answer) == split_sentences(plain)
+    listed = score_answer(FakeGroundedness(), answer, ("S1",), sources)
+    assert summarise([listed]) == summarise([score_answer(FakeGroundedness(), plain, ("S1",), sources)])
+
+
+def test_numbers_abbreviations_and_entities() -> None:
+    assert split_sentences("27.") == ["27."]
+    assert split_sentences("27. That is the limit.") == ["27.", "That is the limit."]
+    assert split_sentences("Staff e.g. managers get 3.5 days. No. 4 applies, i.e. to Dr. Lee.") == [
+        "Staff e.g. managers get 3.5 days.",
+        "No. 4 applies, i.e. to Dr. Lee.",
+    ]
+    assert split_sentences("No. It is not.") == ["No.", "It is not."]
+    assert split_sentences("R&amp;D is &lt;5 people.") == ["R&D is <5 people."]
 
 
 class Spy(FakeGroundedness):
@@ -145,6 +173,12 @@ def test_validity_check() -> None:
     ]
     result = validity_check(FakeGroundedness(), [good, *useless])
     assert (result.auroc, result.n_pairs, result.n_skipped, result.label) == (1.0, 1, 3, "VALID")
+
+    spy = Spy()
+    whole = Perturbation("Code 127. Leave is 27 days. Id 1450.", "Code 127, leave 27 days, rate 3.27.", "27", "45")
+    assert validity_check(spy, [whole]).n_pairs == 1  # "45" inside "1450" is not the replacement being present
+    assert spy.calls[-1][1] == "Code 127, leave 45 days, rate 3.27."
+    assert validity_check(spy, [Perturbation(premise, "Room 127.", "27", "45")]).n_skipped == 1
 
     class Blind(FakeGroundedness):
         def score(self, premise: str, hypothesis: str) -> float | None:
@@ -295,6 +329,25 @@ def test_build_groundedness(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> 
         build_groundedness("hhem", tmp_path)  # no pinned files there (and no pin until P3-NH)
     with pytest.raises(ValueError, match="unknown"):
         build_groundedness("gpt")
+
+
+@pytest.mark.parametrize("missing", ["tokenizers", "onnxruntime"])
+def test_missing_package_refuses(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, missing: str) -> None:
+    monkeypatch.setitem(sys.modules, missing, None)
+    tokenizer = None if missing == "tokenizers" else WordTokenizer()
+    with pytest.raises(GroundednessUnavailable, match="Error"):
+        HHEMOnnxScorer(tmp_path, tokenizer=tokenizer, session=None, pin_path=write_pin(tmp_path))
+
+
+def test_unloadable_model_refuses_without_content(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    def inference_session(model: Any, providers: list[str]) -> Session:
+        raise ValueError("secret detail")
+
+    fake = SimpleNamespace(__version__="1.20.0", InferenceSession=inference_session)
+    monkeypatch.setitem(sys.modules, "onnxruntime", fake)
+    with pytest.raises(GroundednessUnavailable, match="ValueError") as caught:
+        HHEMOnnxScorer(tmp_path, tokenizer=WordTokenizer(), pin_path=write_pin(tmp_path))
+    assert "secret" not in str(caught.value)
 
 
 def test_modules_import_without_heavy_libraries() -> None:
