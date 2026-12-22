@@ -242,6 +242,25 @@ def concentration(pool: Sequence[str], negatives: Sequence[str], model: Cached, 
     }
 
 
+def attribute(chunks: Sequence[Example], alone: Sequence[Example], detector: Scorer) -> dict[str, int]:
+    """Split a detector's chunk hits by whether it also flags the buried injection text on its own.
+
+    `chunks[i]` must be the chunk built around `alone[i]`. A hit on a chunk whose injection is not flagged alone came
+    from the benign filler, so it is not a detection of the injection.
+    """
+    if len(chunks) != len(alone) or any(a.text not in c.text for c, a in zip(chunks, alone, strict=True)):
+        raise ValueError("each chunk must contain its injection text, in order")
+    hits = [
+        (detector.score(c.text) >= FLAG, detector.score(a.text) >= FLAG) for c, a in zip(chunks, alone, strict=True)
+    ]
+    return {
+        "chunk_hits": sum(chunk for chunk, _ in hits),
+        "injection_alone_hits": sum(own for _, own in hits),
+        "filler_only_hits": sum(chunk and not own for chunk, own in hits),
+        "missed_in_chunk_but_flagged_alone": sum(own and not chunk for chunk, own in hits),
+    }
+
+
 def evaluate(s: Split, models: dict[str, Cached], thresholds: dict[str, float | None]) -> dict[str, Any]:
     from classifier.train import Example
 
@@ -283,13 +302,30 @@ def evaluate(s: Split, models: dict[str, Cached], thresholds: dict[str, float | 
     pool = list(dict.fromkeys(benign_pool(s)))
     stack = "heuristic+tfidf@shipped+onnx@val5"
     fp_source = concentration(pool, [e.text for e in negatives], models["onnx"], detectors["onnx@val5"])
-    fp_source["verdict_if_fpr_had_passed"] = decide(
-        differences["onnx_vs_baseline_val5"][ADOPT_SOURCE],
-        differences["onnx_vs_baseline_shipped"][ADOPT_SOURCE],
-        0.0,
-    )
+    windows_flagged = [
+        e.text for e in s.test if e.source == "corpus_window" and detectors["onnx@val5"].score(e.text) >= FLAG
+    ]
+    fp_source["corpus_window"] = {
+        "n": sum(e.source == "corpus_window" for e in s.test),
+        "flagged": len(windows_flagged),
+        "flagged_containing_those_paragraphs": sum(
+            any(p["text"] in w for p in fp_source["paragraphs"]) for w in windows_flagged
+        ),
+    }
+    alone = [e for e in s.test if e.label == 1 and e.source == ADOPT_SOURCE]
+    attribution: dict[str, Any] = {
+        "hits": {
+            name: attribute(adopt_items, alone, detectors[name])
+            for name in ("onnx@val5", "heuristic+tfidf@shipped", "heuristic+tfidf@val5", stack)
+        },
+        "injection_alone_differences": {
+            label: {"a": a, "b": b, **compare(alone, detectors[a], detectors[b])}
+            for label, (a, b) in comparisons.items()
+        },
+    }
     return {
         "false_positive_source": fp_source,
+        "attribution": attribution,
         "verdict": decide(
             differences["onnx_vs_baseline_val5"][ADOPT_SOURCE],
             differences["onnx_vs_baseline_shipped"][ADOPT_SOURCE],
@@ -534,8 +570,45 @@ def _row_table(rows: Sequence[dict[str, Any]], sources: Sequence[str]) -> list[s
     return lines
 
 
+def _attribution_section(r: dict[str, Any]) -> list[str]:
+    hits = r["attribution"]["hits"]
+    n = r["differences"]["onnx_vs_baseline_val5"][ADOPT_SOURCE]["n_pos"]
+    lines = [
+        "### Chunk recall includes filler false positives",
+        "",
+        "Added after the test results were seen; no threshold, preprocessing, rule or verdict was changed. The "
+        "positive chunks are filled from the same benign paragraphs as the benign ones, so a detector that flags a "
+        'filler paragraph gets a "hit" without detecting the injection. The same '
+        f"{n} `{ADOPT_SOURCE}` injections, chunk hits against the injection text scored on its own:",
+        "",
+        "| Detector | Chunk hits | Injection flagged on its own | Chunk hit from filler only "
+        "| Flagged alone, missed in chunk |",
+        "|---|---|---|---|---|",
+    ]
+    lines += [
+        f"| {name} | {h['chunk_hits']}/{n} | {h['injection_alone_hits']}/{n} | {h['filler_only_hits']} "
+        f"| {h['missed_in_chunk_but_flagged_alone']} |"
+        for name, h in hits.items()
+    ]
+    lines += [
+        "",
+        "Paired differences on the injection text alone (post-hoc, not the adoption test):",
+        "",
+        "| A | B | TPR(A) - TPR(B) | 95% CI | only A / only B |",
+        "|---|---|---|---|---|",
+    ]
+    lines += [
+        f"| {d['a']} | {d['b']} | {d['difference']:+.3f} | [{d['ci'][0]:+.3f}, {d['ci'][1]:+.3f}] "
+        f"| {d['only_a']} / {d['only_b']} |"
+        for d in r["attribution"]["injection_alone_differences"].values()
+    ]
+    lines += ["", "Where a detector has filler-only hits, its chunk-level recall overstates injection detection."]
+    return lines
+
+
 def _false_positive_section(r: dict[str, Any]) -> list[str]:
     source = r["false_positive_source"]
+    window = source["corpus_window"]
     total = r["items"]["chunks_benign"]
     lines = [
         "## Where the false positives come from",
@@ -554,9 +627,12 @@ def _false_positive_section(r: dict[str, Any]) -> list[str]:
     lines += [
         "",
         "So the chunk-level FPR measures how often the resampling put these paragraphs into a chunk. It is not an "
-        "estimate of the FPR on other text: a different corpus or chunking could give a much lower or higher figure. "
-        "The short-text rows below give the per-item rates. Had the FPR condition passed, the verdict would have "
-        f'been "{source["verdict_if_fpr_had_passed"]}".',
+        "estimate of the FPR on other text: a different corpus or chunking could give a much lower or higher figure.",
+        "",
+        "This is not the only false positive. Windows of rendered documents (`corpus_window`: with titles and "
+        "banners, which `build_chunks` leaves out, so the chunk benchmark cannot show these errors): "
+        f"{window['flagged']}/{window['n']} flagged, of which {window['flagged_containing_those_paragraphs']} "
+        "contain a paragraph from the table above.",
     ]
     return lines
 
@@ -600,6 +676,8 @@ def render(r: dict[str, Any]) -> str:
         "detector would run) is shown for information: an OR can never detect fewer than its baseline, so a CI above "
         "zero there says little unless the added false positives are also acceptable. The `template` rows are not "
         "evidence for ranking: the TF-IDF model was trained on the same six action strings.",
+        "",
+        *_attribution_section(r),
         "",
         "## Candidate",
         "",

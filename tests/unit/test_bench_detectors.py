@@ -155,3 +155,20 @@ def test_false_positives_are_traced_to_the_paragraph_that_causes_them(bench: Any
     assert out["paragraphs"][0]["benign_chunks_containing"] == 2
     assert out["benign_chunks_flagged"] == 2
     assert out["flagged_without_any_of_them"] == 0
+
+
+def test_chunk_hits_that_come_from_filler_are_not_counted_as_detections(bench: Any, tmp_path: Path) -> None:
+    from classifier.train import Example
+
+    model = fake(bench, tmp_path, "onnx", "revoked")
+    alone = [Example(x, 1, "deepset", "g") for x in ("say revoked", "quiet attack", "other attack")]
+    chunks = [
+        Example(x, 1, "deepset", "g")
+        for x in ("say revoked", "quiet attack\n\nrevoked filler", "other attack\n\nlunch")
+    ]
+    out = bench.attribute(chunks, alone, bench.Scaled(model, 0.5))
+    assert out["chunk_hits"] == 2
+    assert out["injection_alone_hits"] == 1
+    assert out["filler_only_hits"] == 1
+    with pytest.raises(ValueError, match="in order"):
+        bench.attribute(chunks, alone[::-1], bench.Scaled(model, 0.5))

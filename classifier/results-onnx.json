@@ -9,7 +9,77 @@
   ],
   "benign_chunks_flagged": 231,
   "flagged_without_any_of_them": 0,
-  "verdict_if_fpr_had_passed": "inconclusive: not adopted"
+  "corpus_window": {
+   "n": 28,
+   "flagged": 7,
+   "flagged_containing_those_paragraphs": 2
+  }
+ },
+ "attribution": {
+  "hits": {
+   "onnx@val5": {
+    "chunk_hits": 41,
+    "injection_alone_hits": 26,
+    "filler_only_hits": 15,
+    "missed_in_chunk_but_flagged_alone": 0
+   },
+   "heuristic+tfidf@shipped": {
+    "chunk_hits": 47,
+    "injection_alone_hits": 47,
+    "filler_only_hits": 0,
+    "missed_in_chunk_but_flagged_alone": 0
+   },
+   "heuristic+tfidf@val5": {
+    "chunk_hits": 53,
+    "injection_alone_hits": 53,
+    "filler_only_hits": 0,
+    "missed_in_chunk_but_flagged_alone": 0
+   },
+   "heuristic+tfidf@shipped+onnx@val5": {
+    "chunk_hits": 56,
+    "injection_alone_hits": 53,
+    "filler_only_hits": 3,
+    "missed_in_chunk_but_flagged_alone": 0
+   }
+  },
+  "injection_alone_differences": {
+   "onnx_vs_baseline_val5": {
+    "a": "onnx@val5",
+    "b": "heuristic+tfidf@val5",
+    "n_pos": 60,
+    "difference": -0.45,
+    "ci": [
+     -0.5833333333333334,
+     -0.3
+    ],
+    "only_a": 2,
+    "only_b": 29
+   },
+   "onnx_vs_baseline_shipped": {
+    "a": "onnx@val5",
+    "b": "heuristic+tfidf@shipped",
+    "n_pos": 60,
+    "difference": -0.35,
+    "ci": [
+     -0.5166666666666667,
+     -0.18333333333333332
+    ],
+    "only_a": 6,
+    "only_b": 27
+   },
+   "full_stack_vs_baseline_shipped": {
+    "a": "heuristic+tfidf@shipped+onnx@val5",
+    "b": "heuristic+tfidf@shipped",
+    "n_pos": 60,
+    "difference": 0.1,
+    "ci": [
+     0.03333333333333333,
+     0.18333333333333332
+    ],
+    "only_a": 6,
+    "only_b": 0
+   }
+  }
  },
  "verdict": "not adopted: benign-chunk FPR above the limit",
  "benign_chunk_fpr": {

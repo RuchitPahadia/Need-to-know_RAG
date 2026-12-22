@@ -11,19 +11,25 @@ Lanes P4-A (scorer) and P4-N (benchmark, this entry).
 - **Measured** (ProtectAI `deberta-v3-base-prompt-injection-v2`, revision `90c9989`, test split scored once;
   [report](../classifier/RESULTS-onnx.md)). Threshold chosen on val for FPR 5% (0.0254). Chunk-level `deepset`
   recall: ONNX 41 / 60, heuristic + TF-IDF 47 / 60 as shipped (difference -0.10, 95% CI -0.25 to +0.07) and 53 / 60
-  recalibrated on val (-0.20, CI -0.33 to -0.07). Everything OR'd: 56 / 60. Benign chunks flagged by ONNX: 231 / 500,
-  every one of them containing the same harmless incident-report sentence (1 of 28 distinct paragraphs, raw
-  probability 0.9999); TF-IDF flagged 0 / 500. About 0.63 s per chunk on this CPU; the process peaked at 2.2 GB
-  committed memory.
+  recalibrated on val (-0.20, CI -0.33 to -0.07). Everything OR'd: 56 / 60.
+- **Those chunk recalls overstate the candidate** (post-hoc check, rule and thresholds unchanged). Chunks are padded
+  with benign paragraphs, and ONNX flags one of them, a harmless incident-report sentence (raw probability 0.9999). On
+  the same 60 injection texts alone ONNX flags 26 / 60 (15 of its 41 chunk hits came from filler), the shipped baseline
+  47 / 60 (difference -0.35, CI -0.52 to -0.18) and everything OR'd 53 / 60 (+0.10 over the baseline, CI +0.03 to
+  +0.18; 3 of its 56 chunk hits came from filler).
+- **False positives.** ONNX flagged 231 / 500 benign chunks, all containing that sentence (1 of 28 distinct
+  paragraphs). It also flagged 7 / 28 windows of rendered documents (titles, banners, short pieces), only 2 of which
+  contain it; the chunk benchmark cannot show those. TF-IDF flagged 0 / 500 chunks and 0 / 28 windows. About 0.63 s per
+  chunk on this CPU; the process peaked at 2.2 GB committed memory.
 - **Decision (D14 rule):** **not adopted** (benign-chunk FPR above the 5% limit, a limit chosen for the benchmark and
-  not reviewed by the owner). Without that condition the verdict would have been inconclusive: the model alone does not
-  detect more than the baseline. The option stays documented in `.env.example` and off.
+  not reviewed by the owner). The model alone also detects no more than the baseline. The option stays documented in
+  `.env.example` and off.
 - **Limits:** 60 `deepset` positives and benign chunks resampled from 28 paragraphs of a synthetic corpus; the FPR is
   not an estimate for other text. Whether the candidate was trained on `deepset` data is unknown. Prompt Guard 2 was
   not downloaded or measured.
 - **P3-S is deferred at the user's request** (2026-12-22): the external API part is left empty, to be decided later. No
   Gemini judge is built and no key is set.
-- **Test counts (measured in the P4-N worktree on top of `d9a3d18`).** `uv run pytest`: **1100 passed, 1 skipped, 14
+- **Test counts (measured in the P4-N worktree on top of `d9a3d18`).** `uv run pytest`: **1101 passed, 1 skipped, 14
   deselected** (the skip is the real-model scorer test; it passed with `INJECTION_ONNX_PATH` pointed at the download).
 
 ## Phase 3: LLM pass wiring and measurement (2026-12-22)

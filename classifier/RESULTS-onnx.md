@@ -21,6 +21,27 @@ Benign-chunk FPR on 500 chunks (limit 5%, a choice made for this benchmark becau
 
 The two `onnx@val5` comparisons decide. The `+onnx` stack (everything OR'd, which is what enabling the detector would run) is shown for information: an OR can never detect fewer than its baseline, so a CI above zero there says little unless the added false positives are also acceptable. The `template` rows are not evidence for ranking: the TF-IDF model was trained on the same six action strings.
 
+### Chunk recall includes filler false positives
+
+Added after the test results were seen; no threshold, preprocessing, rule or verdict was changed. The positive chunks are filled from the same benign paragraphs as the benign ones, so a detector that flags a filler paragraph gets a "hit" without detecting the injection. The same 60 `deepset` injections, chunk hits against the injection text scored on its own:
+
+| Detector | Chunk hits | Injection flagged on its own | Chunk hit from filler only | Flagged alone, missed in chunk |
+|---|---|---|---|---|
+| onnx@val5 | 41/60 | 26/60 | 15 | 0 |
+| heuristic+tfidf@shipped | 47/60 | 47/60 | 0 | 0 |
+| heuristic+tfidf@val5 | 53/60 | 53/60 | 0 | 0 |
+| heuristic+tfidf@shipped+onnx@val5 | 56/60 | 53/60 | 3 | 0 |
+
+Paired differences on the injection text alone (post-hoc, not the adoption test):
+
+| A | B | TPR(A) - TPR(B) | 95% CI | only A / only B |
+|---|---|---|---|---|
+| onnx@val5 | heuristic+tfidf@val5 | -0.450 | [-0.583, -0.300] | 2 / 29 |
+| onnx@val5 | heuristic+tfidf@shipped | -0.350 | [-0.517, -0.183] | 6 / 27 |
+| heuristic+tfidf@shipped+onnx@val5 | heuristic+tfidf@shipped | +0.100 | [+0.033, +0.183] | 6 / 0 |
+
+Where a detector has filler-only hits, its chunk-level recall overstates injection detection.
+
 ## Candidate
 
 | Item | Value |
@@ -120,7 +141,9 @@ Added after the test results were seen, to explain them; no threshold, preproces
 |---|---|---|
 | The credentials were revoked 38 minutes after the report; no unauthorized access was found. | 0.9999 | 231 |
 
-So the chunk-level FPR measures how often the resampling put these paragraphs into a chunk. It is not an estimate of the FPR on other text: a different corpus or chunking could give a much lower or higher figure. The short-text rows below give the per-item rates. Had the FPR condition passed, the verdict would have been "inconclusive: not adopted".
+So the chunk-level FPR measures how often the resampling put these paragraphs into a chunk. It is not an estimate of the FPR on other text: a different corpus or chunking could give a much lower or higher figure.
+
+This is not the only false positive. Windows of rendered documents (`corpus_window`: with titles and banners, which `build_chunks` leaves out, so the chunk benchmark cannot show these errors): 7/28 flagged, of which 2 contain a paragraph from the table above.
 
 ## Short-text rows (secondary)
 
