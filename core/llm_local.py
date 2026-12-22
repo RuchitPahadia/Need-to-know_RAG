@@ -282,7 +282,10 @@ class OpenAICompatLLM:
             citations = {"type": "array", "items": {"type": "string"}, "maxItems": 0}
         return {
             "type": "object",
-            "properties": {  # order matters: the model decides to refuse before it writes an answer
+            # Declared refused-first, but Ollama's grammar emits properties alphabetically (answer, citations, refused;
+            # measured in P1-N), so the model may write an answer before it sets `refused`. Harmless: a refusal's
+            # answer text is discarded and the constant message is returned.
+            "properties": {
                 "refused": {"type": "boolean"},
                 "answer": {"type": "string"},
                 "citations": citations,
@@ -327,7 +330,9 @@ class OpenAICompatLLM:
     ) -> tuple[int, bytes] | str:
         """(status, body) or a failure kind. Never raises for transport trouble; the body is capped while streaming."""
         try:
-            async with client.stream(method, url, json=body, timeout=timeout_s) as response:
+            # httpx timeouts are per operation (a connect, one read, ...), so a server that drips a byte just inside
+            # each read timeout would hold the slot forever. The deadline below bounds the whole exchange.
+            async with asyncio.timeout(timeout_s), client.stream(method, url, json=body, timeout=timeout_s) as response:
                 declared = response.headers.get("content-length", "")
                 if declared.isdigit() and int(declared) > MAX_RESPONSE_BYTES:
                     return "oversize"
@@ -339,7 +344,7 @@ class OpenAICompatLLM:
                         return "oversize"
                     parts.append(part)
                 return response.status_code, b"".join(parts)
-        except httpx.TimeoutException:
+        except (httpx.TimeoutException, TimeoutError):  # TimeoutError is an OSError: it must precede that clause
             return "timeout"
         except (httpx.HTTPError, OSError):
             return "transport"
@@ -420,7 +425,8 @@ class OpenAICompatLLM:
             return
         if prompt_tokens + self._max_tokens >= NEAR_CONTEXT_FRACTION * self._context_tokens:
             self.stats.near_context += 1
-            # Ollama silently truncates an over-long prompt: say so, with counts only.
+            # A prompt over the context size is rejected with HTTP 400 (surfaced as LLMUnavailable "http_4xx"). Near it,
+            # the server may shift the context mid-generation and drop the oldest tokens: say so, with counts only.
             log.warning(
                 "llm_near_context",
                 provider=self.name,

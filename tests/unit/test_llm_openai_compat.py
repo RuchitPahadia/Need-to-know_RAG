@@ -377,6 +377,26 @@ async def test_connection_error_and_timeout_are_unavailable() -> None:
         assert exc.value.__context__ is None
 
 
+async def test_slow_drip_response_hits_an_overall_deadline() -> None:
+    """Each chunk arrives inside the per-read timeout, so only a deadline over the whole read can stop it."""
+
+    async def drip() -> AsyncIterator[bytes]:
+        while True:
+            await asyncio.sleep(0.02)
+            yield b" "
+
+    llm = make(Recorder(httpx.Response(200, content=drip())))
+    llm._timeout_s = 0.15
+    started = asyncio.get_running_loop().time()
+    with pytest.raises(LLMUnavailable):
+        await llm.answer(QUESTION, [src()])
+    assert asyncio.get_running_loop().time() - started < 2
+    assert llm.stats.unavailable == 1
+    # the slot was released: the next request is not stuck behind the dripper
+    assert llm._semaphore is not None
+    assert not llm._semaphore.locked()
+
+
 async def test_oversized_bodies_are_unavailable_declared_or_streamed() -> None:
     declared = httpx.Response(200, content=b"x" * (MAX_RESPONSE_BYTES + 1))
     with pytest.raises(LLMUnavailable):
