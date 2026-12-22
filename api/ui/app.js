@@ -557,7 +557,7 @@ function answerParts(id, answer) {
   if (titles.length) {
     const label = earlier ? "Now, based on " : "Based on ";
     const intro = stub && el("span", { class: "intro", text: `Closest passage ${name} can open` });
-    parts.push(el("p", { class: "basis" }, label, el("q", { text: listOf(titles) }), intro));
+    parts.push(el("p", { class: "basis" }, label, el("q", { text: listOf(titles) }), intro && " ", intro));
   } else if (earlier) {
     parts.push(el("p", { class: "basis", text: "Now, based on no document" }));
   }

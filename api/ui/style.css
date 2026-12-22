@@ -223,7 +223,7 @@ button.slot[aria-expanded="true"] { border-color: var(--action); box-shadow: 0 0
 .said > * + * { margin-top: var(--s2); }
 .quoted { font-family: var(--quoted); white-space: pre-line; overflow-wrap: break-word; }
 .basis { font-size: 14px; }
-.basis q:has(+ .intro) { margin-right: var(--s4); }
+.basis q:has(+ .intro) { margin-right: var(--s3); }
 .intro { display: inline-block; color: var(--quiet); }
 .basis q { font-family: var(--quoted); quotes: none; }
 .flag { padding-left: var(--s3); border-left: 4px solid var(--warning); color: var(--warning); font-size: 14px; }
