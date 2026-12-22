@@ -315,6 +315,16 @@ def test_pinned_hashes_are_enforced(tmp_path: Path, key: str) -> None:
         OnnxSeqClsScorer(directory)
 
 
+@pytest.mark.parametrize("key", ["model_sha256", "tokenizer_sha256"])
+def test_upper_case_hashes_are_accepted(tmp_path: Path, key: str) -> None:
+    directory = model_dir(tmp_path)
+    target = directory / ("model.onnx" if key == "model_sha256" else TOKENIZER)
+    digest = hashlib.sha256(target.read_bytes()).hexdigest()
+    pin: dict[str, Any] = {key: digest.upper()}
+    model_dir(tmp_path, **pin)
+    assert getattr(OnnxSeqClsScorer(directory).config, key) == digest
+
+
 def test_a_model_replaced_while_loading_is_refused(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     def replace_then_load(path: Path) -> FakeSession:
         path.write_bytes(b"something else entirely")
@@ -357,6 +367,8 @@ def test_extra_model_files_are_refused(tmp_path: Path, extra: str) -> None:
         {"max_len": 4},
         {"window": 0},
         {"model_sha256": "ABC"},
+        {"model_sha256": "G" * 64},
+        {"model_sha256": 5},
         {"model_sha265": "0" * 64},  # a typo must not silently disable verification
     ],
 )
@@ -513,9 +525,12 @@ def test_main_writes_a_sidecar_the_scorer_accepts(tmp_path: Path, capsys: pytest
     s = OnnxSeqClsScorer(directory)
     assert s.score("attack") >= 0.5 > s.score("ok ok")
 
+    main([*args, "--expect-sha256", written["model_sha256"].upper()])  # as PowerShell's Get-FileHash prints it
+    assert json.loads((directory / SIDECAR).read_text(encoding="utf-8")) == written
+
     before = (directory / SIDECAR).read_bytes()
     with pytest.raises(ValueError, match="model_sha256"):
-        main([*args, "--expect-sha256", "0" * 64])
+        main([*args, "--expect-sha256", "F" * 64])
     assert (directory / SIDECAR).read_bytes() == before
 
 
