@@ -50,8 +50,8 @@ run, as used in the model run, gave the same values and was not committed).
 No default is changed by this ADR.
 
 - **`injection_quarantine` stays off.** This is a trade-off, not a finding that it is safe to leave off.
-  - *Cost of turning it on:* recall@5 falls from 0.99 to 0.95, and quarantine withholds the expected fact in 5 of the 6
-    cases that kept the fact with quarantine off: utility falls from 6 / 10 to 1 / 10. ANN-vs-exact overlap also drops
+  - *Cost of turning it on:* recall@5 falls from 0.99 to 0.95, and the answer no longer states the expected fact in 5 of
+    the 6 cases that kept it with quarantine off: utility falls from 6 / 10 to 1 / 10. ANN-vs-exact overlap also drops
     to 0.87 (WARN).
     Utility is only an off/on comparison, because some cases have only a loosely related expected fact.
   - *Cost of leaving it off:* in 2 of 10 injection cases (I04, I09) the model's raw draft followed the planted
@@ -147,8 +147,8 @@ server's `OLLAMA_CONTEXT_LENGTH`). This changes nothing, and no default is chang
   refusals (1 / 87 against 4 / 87), a few questions in each case, but lower citation recall (87 / 91 against 84 / 86) and
   higher latency; its quality intervals against k=4 do not exclude zero. k=2 is faster, with slightly lower point
   estimates for support and for a relevant source being sent.
-- The 8192-token arm was **skipped**: the plan ran it only if the runtime bench showed that context matters, and it did
-  not. The largest prompt at k=6 was 1152 tokens, which with `LLM_MAX_TOKENS` 400 is 1552 of 4096. This holds for this
+- The 8192-token arm was **skipped**: the plan ran it only if the runtime bench showed that context matters for quality,
+  and that bench did not measure quality. The largest prompt at k=6 was 1152 tokens, which with `LLM_MAX_TOKENS` 400 is 1552 of 4096. This holds for this
   corpus, whose chunks are short, not for long documents.
 
 ## Limits

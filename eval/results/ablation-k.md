@@ -156,7 +156,7 @@ about every 10 s and can miss short peaks, so the 3107 to 3117 MiB in the table 
 
 ### Context arm (num_ctx 4096 vs 8192): skipped
 
-The plan runs it only if P1-N showed that context matters for quality, and P1-N did not. The prompts also fit: the
+The plan runs it only if P1-N showed that context matters for quality. P1-N did not measure that. The prompts also fit: the
 largest prompt at k=6 was 1152 tokens, which with `LLM_MAX_TOKENS` 400 is 1552 of 4096, and the server log has no
 input truncation. This holds for this corpus, whose chunks are short; it is not a claim for long documents.
 `ablation-ctx.md` is therefore not written.

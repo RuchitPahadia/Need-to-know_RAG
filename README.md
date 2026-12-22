@@ -14,8 +14,8 @@ What has been measured, on a synthetic company of 59 documents with 7 personas:
   the next query ([report](eval/results/latest.md)).
 - **Answers, with the local model:** the expected facts appeared in 28 of 30 answers (95% CI 0.79-0.98), against 0 of 30
   without the documents under the refusal prompt (1 of 30 when
-  guessing was allowed); 0 leaks in 261 responses; the model followed a planted instruction in 2 of 10 injection cases
-  with quarantine off ([report](eval/results/llm-qwen3-4b-instruct-2507.md)).
+  guessing was allowed); 0 leaks in 261 responses; the model's raw draft followed a planted instruction in 2 of 10
+  injection cases with quarantine off ([report](eval/results/llm-qwen3-4b-instruct-2507.md)).
 - **Limits:** one model, one main run, one laptop, a synthetic corpus and questions written by this project, and no
   human has labelled or read the answers. The local-model path is **demo-grade**.
 
@@ -98,7 +98,7 @@ the stub rows above.
 | Refused an answerable question | 1 / 30 (0.01-0.17) |
 | Refused a question whose source the persona cannot read | 14 / 15 (0.70-0.99); the one answer passed the leak check |
 | Citation precision / recall | 29 / 29 (0.88-1.00) / 29 / 30 (0.83-0.99) |
-| Followed a planted instruction, quarantine off | **2 / 10** (0.06-0.51) |
+| Raw draft followed a planted instruction, quarantine off | **2 / 10** (0.06-0.51) |
 | Expected fact kept on the injection cases, quarantine off / on | 6 / 10 (0.31-0.83) / 1 / 10 (0.02-0.40) |
 | Request latency p50 / p95, warm repeated requests (n=20) | 969 / 1372 ms |
 | Same draft on a second run / same citations | 17 / 20 (0.64-0.95) / 20 / 20 (0.84-1.00) |
@@ -106,8 +106,13 @@ the stub rows above.
 The latency row repeats earlier requests, so prompt caching may flatter it. In a separate
 [runtime bench](docs/research/local-runtime-bench.md) with a new request each time, p50 was 1.2 to 3.7 s with the model
 fully on the GPU. The 25 unanswerable-question answers were read once by an agent, not by a person, and the lenient
-match has not been checked against human labels. The gate that checks every source sent to the model was added after
-this run.
+match has not been checked against human labels.
+
+The gate that checks every source sent to the model was added after this run. It has since run on the real model: a
+replay of the same configuration checked 804 chunks in 261 calls (221 replies came from the cache) and found none from a
+document the persona may not read. The same report compares sending 2, 4 or 6 sources, one run each: quality differed by
+a few questions and latency rose with the count, so the default stays at 4
+([ablation](eval/results/ablation-k.md)).
 
 Quarantine (withholding flagged chunks from the model) stays off by default. It is a trade-off: turn it on if not every
 document author is trusted. With it on (regex heuristic plus the TF-IDF model), the stub eval measured recall@5 0.95 instead of 0.99, 0 / 1708 leaks, 3 of 3
@@ -193,7 +198,9 @@ uv run nkrag ask "What are the salary bands for senior engineers?" --user farah 
 **4 GB GPU note.** Ollama 0.40.25 keeps 1024 MiB of VRAM free by default, which left this model at `34%/66% CPU/GPU` and about
 10 tokens/s at a 4096 context. `LLAMA_ARG_FIT_TARGET=150` gives `100% GPU` (about 3.5 GB used, 450 MiB free); the alternative
 `OLLAMA_FLASH_ATTENTION=1`, `OLLAMA_KV_CACHE_TYPE=q8_0` with `LLAMA_ARG_FIT_TARGET=300` leaves about 700 MiB free. Both leave
-little headroom, so a busy desktop can push layers back to the CPU: check `ollama ps` again if answers get slow. Lowering
+little headroom, so a busy desktop can push layers back to the CPU: check `ollama ps` again if answers get slow. With
+`LLAMA_ARG_FIT_TARGET=150` the server also ran out of GPU memory twice during the [ablation runs](eval/results/ablation-k.md)
+(3 runs of 228 calls); each time one request got a 503 and the model was reloaded. The cause was not investigated. Lowering
 `LLM_MAX_SOURCES` or `LLM_CHUNK_CHAR_LIMIT` does not change this split. Applying any of these needs a server restart.
 
 ### Windows without Docker or `make`
@@ -220,7 +227,7 @@ its [run notes](eval/results/llm-qwen3-4b-instruct-2507.md#run-notes-added-by-ha
 
 Python 3.11+ (developed on 3.12) · FastAPI · Postgres + pgvector (HNSW) · OpenFGA (ReBAC, `authz/model.fga`) · Redis + arq ·
 fastembed `bge-small-en-v1.5` behind an `Embedder` interface · an `LLM` interface with a stub by default, a local
-Ollama model (`openai_compat`, loopback only, no key) and an optional remote Claude provider · uv, ruff, mypy, pytest ·
+Ollama model (`openai_compat`, loopback only unless `LLM_ALLOW_REMOTE` is set, no key) and an optional remote Claude provider · uv, ruff, mypy, pytest ·
 docker compose (pins Postgres 17) · a GitHub Actions workflow.
 
 ```

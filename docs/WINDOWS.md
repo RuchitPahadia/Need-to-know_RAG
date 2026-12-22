@@ -115,6 +115,10 @@ the model on the CPU (`34%/66% CPU/GPU` at a 4096 context), which made decoding 
 | 4096 (more headroom) | `OLLAMA_FLASH_ATTENTION=1`, `OLLAMA_KV_CACHE_TYPE=q8_0`, `LLAMA_ARG_FIT_TARGET=300` | about 700 MiB |
 | 8192 | `OLLAMA_FLASH_ATTENTION=1`, `OLLAMA_KV_CACHE_TYPE=q8_0`, `LLAMA_ARG_FIT_TARGET=150` | about 400 MiB |
 
+The first row is tight: in the [k ablation](../eval/results/ablation-k.md) (3 runs of 228 calls) the server ran out of GPU
+memory twice, and each time one request got a 503 before the model was reloaded. The cause was not investigated, and the
+other two rows were not used in those runs.
+
 Flash attention with a `q8_0` KV cache does not reach 100% GPU without the fit target. To start a server from a PowerShell
 window with these settings only for that process (quit Ollama in the tray first, or the port is taken):
 
