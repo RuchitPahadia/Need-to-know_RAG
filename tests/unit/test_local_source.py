@@ -216,15 +216,17 @@ def test_nul_bytes_never_reach_the_store(tmp_path: Path) -> None:
     assert all("\x00" not in c.text for c in chunk_text(parse(doc.data, doc.mime_type), 60, 10))
 
 
-def test_files_of_an_unsupported_type_are_counted_in_a_warning(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    ("extra", "tail"),
+    [((), "'README', 'b.docx', 'sub/c.DOCX'"), (("d1", "d2", "d3"), "'README', 'b.docx', 'd1', 'd2', 'd3' and 1 more")],
+)
+def test_files_of_an_unsupported_type_are_named_in_one_warning(
+    tmp_path: Path, extra: tuple[str, ...], tail: str
+) -> None:
     (tmp_path / "docs" / "sub").mkdir(parents=True)
-    for name in ("a.md", "b.docx", "sub/c.DOCX", "d.xlsx", "README"):
+    for name in ("a.md", "b.docx", "sub/c.DOCX", "README", *extra):
         (tmp_path / "docs" / name).write_text("x", encoding="utf-8")
     (tmp_path / "acl.yaml").write_text("users: [a]\n", encoding="utf-8")
     snap = LocalFolderSource(tmp_path).snapshot()
     assert list(snap.entries) == ["a.md"]
-    assert snap.warnings == (
-        "skipped 1 file(s) of an unsupported type: (no extension)",
-        "skipped 2 file(s) of an unsupported type: .docx",
-        "skipped 1 file(s) of an unsupported type: .xlsx",
-    )
+    assert snap.warnings == (f"skipped, because only .txt, .md, .markdown, .pdf files are loaded: {tail}",)

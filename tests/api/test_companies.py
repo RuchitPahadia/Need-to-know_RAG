@@ -878,3 +878,69 @@ async def test_a_listing_read_before_a_load_does_not_close_what_it_opened(
         release.set()
     await listing
     assert demo.app.state.host.served_app(THEATRE) is not None
+
+
+@pytest.mark.parametrize("request_", ["check", "load"])
+@pytest.mark.parametrize("swap", [None, "It Theatre"])
+async def test_a_check_or_load_also_retires_a_company_whose_folder_left(
+    demo: Demo, request_: str, swap: str | None
+) -> None:
+    # Not only the list: a page or script that never lists must not keep the old company served.
+    await load(demo.client, THEATRE)
+    nora = await bearer(demo.client, THEATRE, "nora")
+    shutil.rmtree(demo.folder)
+    if swap:
+        (write_theatre(demo.folder.parent, swap) / "acl.yaml").write_text("users: [nora\n", encoding="utf-8")
+    if request_ == "check":
+        r = await demo.client.get(f"/companies/{THEATRE}/check")
+        assert r.status_code == (200 if swap else 404), r.text
+    else:
+        r = await demo.client.post(f"/companies/{THEATRE}/load", json={"fingerprint": "old"})
+        assert r.status_code == (422 if swap else 404), r.text
+    r = await demo.client.post(f"/c/{THEATRE}/query", headers=nora, json={"question": "What is the director paid?"})
+    assert r.status_code == 404
+    assert "MST-PAY" not in r.text
+
+
+async def test_a_folder_that_may_not_be_read_only_affects_itself(demo: Demo, monkeypatch: pytest.MonkeyPatch) -> None:
+    locked = write_theatre(demo.folder.parent, "locked")
+    real = Path.is_file
+
+    def is_file(self: Path, *args: Any, **kwargs: Any) -> bool:
+        if locked in self.parents:
+            raise PermissionError(5, "Access is denied")
+        return real(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "is_file", is_file)
+    assert (await item(demo.client, "locked"))["folder"]
+    blocked = await check(demo.client, "locked")
+    assert (blocked["problems"], blocked["can_load"]) == (["The folder could not be read."], False)
+    assert (await load(demo.client, THEATRE))["state"] == "open"
+
+
+async def test_a_failed_reload_says_that_edited_documents_are_hidden(
+    demo: Demo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await load(demo.client, THEATRE)
+    pay = demo.folder / "docs" / "pay.md"
+    pay.write_text("# Company Pay\nRedacted.", encoding="utf-8")
+    fetch = CheckedSource.fetch
+
+    def edited_again(self: CheckedSource, entry: Any) -> Any:
+        pay.write_text("# Company Pay\nRedacted twice.", encoding="utf-8")
+        return fetch(self, entry)
+
+    monkeypatch.setattr(CheckedSource, "fetch", edited_again)
+    failed = await load(demo.client, THEATRE)
+    assert failed["state"] == "open"
+    assert failed["error"] == (
+        "The folder changed while it was loading; check it again. "
+        "Until a load succeeds, documents that were edited stay hidden from everyone."
+    )
+
+
+async def test_the_check_of_an_open_company_counts_the_keys_taken_away(demo: Demo) -> None:
+    await load(demo.client, THEATRE)
+    assert (await check(demo.client, THEATRE))["revoked"] == 0
+    await revoke(demo, "nora", "pay.md")
+    assert (await check(demo.client, THEATRE))["revoked"] > 0

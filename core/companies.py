@@ -98,6 +98,7 @@ class Check(BaseModel):
     access: list[Access]
     everyone: list[UUID]
     nobody: list[UUID]
+    revoked: int  # grants taken away earlier, as on the board; 0 for a closed company, whose database is not read
     changes: Changes | None
 
 
@@ -235,23 +236,27 @@ def _text(value: Any, limit: int) -> str | None:
     return _printable(value.strip())
 
 
-def _company(root: Path, slug: str, default_name: str, problem: str | None = None) -> Company:
-    name, questions, warnings = default_name, [], []
-    path = root / "company.yaml"
-    raw: Any = None
+def _company_file(path: Path) -> tuple[dict[Any, Any], str | None]:
+    """What company.yaml says, or why it is ignored. It is display text only, so the company lists either way."""
     if _is_link(path):
-        warnings.append("company.yaml is a link and was ignored.")
-    elif path.is_file():
-        try:
-            if path.stat().st_size > MAX_COMPANY_FILE_BYTES:
-                warnings.append("company.yaml is over 64 KB and was ignored.")
-            else:
-                raw = yaml.safe_load(path.read_text(encoding="utf-8-sig"))
-                if raw is not None and not isinstance(raw, dict):
-                    warnings.append("company.yaml is not a list of settings and was ignored.")
-                    raw = None
-        except Exception:  # display text only: whatever is wrong with it, the company still lists
-            warnings.append("company.yaml could not be read and was ignored.")
+        return {}, "company.yaml is a link and was ignored."
+    try:
+        if not path.is_file():
+            return {}, None
+        if path.stat().st_size > MAX_COMPANY_FILE_BYTES:
+            return {}, "company.yaml is over 64 KB and was ignored."
+        raw = yaml.safe_load(path.read_text(encoding="utf-8-sig"))
+    except Exception:
+        return {}, "company.yaml could not be read and was ignored."
+    if raw is not None and not isinstance(raw, dict):
+        return {}, "company.yaml is not a list of settings and was ignored."
+    return raw or {}, None
+
+
+def _company(root: Path, slug: str, default_name: str, problem: str | None = None) -> Company:
+    name, questions = default_name, []
+    raw, ignored = _company_file(root / "company.yaml")
+    warnings = [ignored] if ignored else []
     if raw:
         if "name" in raw:
             given = _text(raw["name"], MAX_NAME_CHARS)
@@ -364,18 +369,23 @@ def _check(
             access=[],
             everyone=[],
             nobody=[],
+            revoked=len(overrides),
             changes=None,
         )
         return CheckResult(report, None)
 
     listed = len(problems)
     source = LocalFolderSource(company.root, max_document_bytes=max_document_bytes)
-    if not source.acl_path.is_file():
-        problems.append("acl.yaml is missing.")
-    if _is_link(source.docs_dir):
-        problems.append("The docs folder is a link; it must be a real folder.")
-    elif not source.docs_dir.is_dir():
-        problems.append("The docs folder is missing.")
+    try:
+        if not source.acl_path.is_file():
+            problems.append("acl.yaml is missing.")
+        if _is_link(source.docs_dir):
+            problems.append("The docs folder is a link; it must be a real folder.")
+        elif not source.docs_dir.is_dir():
+            problems.append("The docs folder is missing.")
+    except OSError:
+        problems.append("The folder could not be read.")
+        return blocked()
     if manifest_problem := _manifest_problem(source.acl_path):
         problems.append(manifest_problem)
     if len(problems) > listed:
@@ -458,6 +468,7 @@ def _check(
         access=view.access,
         everyone=[d.id for d in view.documents if d.id in everyone],
         nobody=[d.id for d in view.documents if d.id not in opened],
+        revoked=len(overrides),
         changes=None if live is None else _changes(live, view, stored, hashes),
     )
     checked = Checked(

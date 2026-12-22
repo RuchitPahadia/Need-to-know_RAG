@@ -29,7 +29,6 @@ import hashlib
 import os
 import re
 import stat
-from collections import Counter
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -46,6 +45,7 @@ _TITLE_RE = re.compile(r"^#\s+(.+)$", re.MULTILINE)
 _TOP_LEVEL = {"users", "admins", "groups", "folders", "documents"}
 _SPEC_KEYS = {"viewers", "owners", "title"}
 DEFAULT_MAX_DOCUMENT_BYTES = 20 * 1024 * 1024
+MAX_NAMED_FILES = 5  # in one warning
 
 
 class _StrictLoader(yaml.SafeLoader):
@@ -190,7 +190,7 @@ class LocalFolderSource:
         """Regular files under docs/, never following symlinks or junctions (THREAT_MODEL T13)."""
         root = self.docs_dir.resolve()
         found: dict[str, datetime] = {}
-        unsupported: Counter[str] = Counter()
+        unsupported: list[str] = []
         for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
             keep = []
             for d in sorted(dirnames):
@@ -208,7 +208,7 @@ class LocalFolderSource:
                     b.warn(f"skipped {rel!r}: the name is not valid text")
                     continue
                 if suffix not in SUPPORTED_MIME:
-                    unsupported[suffix] += 1
+                    unsupported.append(rel)
                     continue
                 if os.path.islink(full):
                     b.warn(f"skipped symlink {rel!r}")
@@ -217,8 +217,11 @@ class LocalFolderSource:
                     b.warn(f"skipped {rel!r}: resolves outside the document root")
                     continue
                 found[rel] = datetime.fromtimestamp(os.stat(full).st_mtime, tz=UTC)
-        for suffix, count in sorted(unsupported.items()):
-            b.warn(f"skipped {count} file(s) of an unsupported type: {suffix or '(no extension)'}")
+        if unsupported:
+            more = len(unsupported) - MAX_NAMED_FILES
+            names = ", ".join(repr(name) for name in sorted(unsupported)[:MAX_NAMED_FILES])
+            names += f" and {more} more" if more > 0 else ""
+            b.warn(f"skipped, because only {', '.join(SUPPORTED_MIME)} files are loaded: {names}")
         return found
 
     def fetch(self, entry: SourceEntry) -> SourceDocument:

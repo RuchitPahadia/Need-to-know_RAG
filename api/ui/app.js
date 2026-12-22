@@ -8,6 +8,7 @@ const SVG_NS = "http://www.w3.org/2000/svg";
 const POLL_MS = 500;
 const SCROLL_PEOPLE = 6; // more columns than this would squeeze the document titles away
 const SCROLL_DOCUMENTS = 14; // a longer cabinet scrolls in its own frame, under the names
+const LISTED = 8; // names in one list or sentence of a check; the cabinet beside it has them all
 
 const state = {
   companies: [],
@@ -31,6 +32,7 @@ function newVisit(item) {
     names: new Map(), // person id -> the name shown
     busy: false,
     board: null,
+    places: { people: [], documents: [] }, // the order last shown on the open cabinet
     question: "",
     round: 0,
     controller: null,
@@ -119,6 +121,12 @@ const nameOf = (id) => state.visit.names.get(id) ?? readable(id);
 const NUMBERS = ["no", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve"];
 const inWords = (n) => NUMBERS[n] ?? String(n);
 const counted = (n, one, many) => `${n} ${n === 1 ? one : many}`;
+
+function someOf(items) {
+  // One more name is shorter than "and 1 more".
+  if (items.length <= LISTED + 1) return listOf(items);
+  return `${items.slice(0, LISTED).join(", ")} and ${items.length - LISTED} more`;
+}
 
 function listOf(items) {
   if (items.length < 2) return items.join("");
@@ -236,11 +244,8 @@ const keysOf = (board, person) => board.access.filter((a) => a.user_id === perso
 async function readBoard(v) {
   const board = await call(v, v.item.admin, "/board");
   if (!current(v)) return;
-  // Rows keep the order first shown: a row must not move away while its key leaves the hook.
-  const shown = v.board?.documents.map((d) => d.id) ?? [];
-  const place = (d) => (shown.includes(d.id) ? shown.indexOf(d.id) : shown.length);
-  board.documents.sort((a, b) => place(a) - place(b));
-  v.board = board;
+  v.board = keepPlaces(v, board);
+  v.places = { people: board.people.map((p) => p.id), documents: board.documents.map((d) => d.id) };
   learnNames(v, board.people.map((p) => p.id));
 }
 
@@ -589,7 +594,7 @@ function reset() {
     },
     (changed, _again, failure) => {
       if (failure?.status === 409) {
-        return ["No keys were put back.", "Choose Check for changes to see what is in the folder now."];
+        return ["No keys were put back."];
       }
       const regained = changed.filter((c) => c.gained.length).map((c) => nameOf(c.id));
       if (v.resetIncomplete || v.board.revoked) {
@@ -865,8 +870,11 @@ async function showOpen() {
 
 function section(title, sentences, className = "") {
   if (!sentences.length) return null;
-  const items = sentences.map((text) => el("li", { text }));
-  return el("div", { class: `part ${className}` }, el("h3", { text: title }), el("ul", {}, ...items));
+  const list = (texts) => el("ul", {}, ...texts.map((text) => el("li", { text })));
+  const cut = sentences.length > LISTED + 1 ? LISTED : sentences.length;
+  const rest = sentences.slice(cut);
+  const more = rest.length && el("details", {}, el("summary", { text: `Show ${rest.length} more` }), list(rest));
+  return el("div", { class: `part ${className}` }, el("h3", { text: title }), list(sentences.slice(0, cut)), more);
 }
 
 function changeLines(changes) {
@@ -876,7 +884,7 @@ function changeLines(changes) {
   for (const [list, verb] of [[changes.gained, "gains"], [changes.lost, "loses"]]) {
     const byPerson = new Map();
     for (const { user_id: id, title } of list) byPerson.set(id, [...(byPerson.get(id) ?? []), title]);
-    for (const [id, titles] of byPerson) lines.push(`${nameOf(id)} ${verb} ${listOf(titles)}.`);
+    for (const [id, titles] of byPerson) lines.push(`${nameOf(id)} ${verb} ${someOf(titles)}.`);
   }
   for (const [list, what] of [
     [changes.admins_added, "New admins"],
@@ -889,7 +897,7 @@ function changeLines(changes) {
     [changes.documents_removed, "Documents removed"],
     [changes.documents_edited, "Documents edited"],
   ]) {
-    if (list.length) lines.push(`${what}: ${listOf(list)}.`);
+    if (list.length) lines.push(`${what}: ${someOf(list)}.`);
   }
   return lines;
 }
@@ -959,10 +967,11 @@ function checkParts(v) {
       section("Everyone can open", titles(check.everyone)),
       section("Nobody can open", titles(check.nobody)),
     );
-    const earlier = "Keys you took away earlier stay away.";
     // Without it, a document whose only key was taken looks like a mistake in acl.yaml.
-    const taken = reload ? v.board?.revoked : item.stored;
-    if (taken) parts.push(el("p", { class: "part", text: earlier }));
+    if (reload && check.revoked) parts.push(el("p", { class: "part", text: "Keys you took away earlier stay away." }));
+    // The check of a closed company does not read its database, so it cannot tell which keys those are.
+    const kept = "If you took keys away earlier, they stay away, even where this cabinet shows them.";
+    if (!reload && item.stored) parts.push(el("p", { class: "part", text: kept }));
     const label = reload ? "Load these changes" : "Open this company";
     if (running(item)) {
       actions.push(el("button", { type: "button", class: "primary", text: label, disabled: "" }));
@@ -971,8 +980,9 @@ function checkParts(v) {
       actions.push(el("button", { type: "button", class: "primary", text: label, click: load }));
     }
   }
+  // At the top, where the view starts again after a failed load: the rest can be long.
   // A problem with the folder name is also the item's error: said once.
-  if (message && !check?.problems.includes(message)) parts.push(el("p", { class: "part flag", text: message }));
+  if (message && !check?.problems.includes(message)) parts.unshift(el("p", { class: "part flag", text: message }));
   if (reload && !running(item)) actions.push(el("button", { type: "button", text: "Back", click: back }));
   if (actions.length) parts.push(el("div", { class: "part actions" }, ...actions));
   parts.push(deletion());
@@ -1008,14 +1018,14 @@ function summary(v) {
   return [byId("check-heading").textContent + ".", must, said].filter(Boolean).join(" ");
 }
 
-// What is already on the open cabinet keeps its row and column, so before and after can be compared.
-function keepPlaces(v, check) {
-  for (const list of ["people", "documents"]) {
-    const shown = v.board?.[list].map((x) => x.id) ?? [];
-    const place = (x) => (shown.includes(x.id) ? shown.indexOf(x.id) : shown.length);
-    check[list].sort((a, b) => place(a) - place(b));
+// What was on the open cabinet keeps its row and column: a row must not move away while its key leaves the hook, and
+// before and after a load can be compared. `shown` is a board or a check.
+function keepPlaces(v, shown) {
+  for (const [list, ids] of Object.entries(v.places)) {
+    const place = (x) => (ids.includes(x.id) ? ids.indexOf(x.id) : ids.length);
+    shown[list].sort((a, b) => place(a) - place(b));
   }
-  return check;
+  return shown;
 }
 
 // Resolves once the newest check of this visit is on screen; an older reply is dropped.
@@ -1262,8 +1272,14 @@ async function lookAgain() {
   if (!current(v) || isBusy(v)) return;
   const item = find(v.slug);
   if (!item) return show(state.companies[0]);
-  // The server stopped serving it, as when its folder is gone: the open page would only get "not open".
-  if (v.item.state === "open" && item.state === "closed") return show(item);
+  if (v.view === "gone") {
+    const same = (c) => c.slug === v.slug && ["name", "folder", "error"].every((key) => c[key] === v.item[key]);
+    // The folder is back, or was renamed.
+    if (!state.companies.some(same)) show(item);
+    return;
+  }
+  // Without a folder it can only be deleted. A closed one is not served, so the open page would only get "not open".
+  if (!item.folder || (v.item.state === "open" && item.state === "closed")) return show(item);
   if (v.view !== "check" || !v.check) return;
   const read = ++v.checkRead;
   const check = await send(`/companies/${v.slug}/check`, { signal: v.abort.signal }).catch(() => null);

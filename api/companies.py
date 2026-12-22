@@ -62,6 +62,7 @@ UNAVAILABLE = "The database or the permission service cannot be reached; try aga
 DELETE_FAILED = "The stored data could not be deleted; delete it again."
 CHANGED_WHILE_LOADING = "The folder changed while it was loading; check it again."
 STILL_LOADING = "A document is still marked as loading after an interrupted run; try again in a minute."
+HIDDEN = "Until a load succeeds, documents that were edited stay hidden from everyone."
 LOAD_FAILED = "The company could not be loaded; check that Postgres and OpenFGA are running and try again."
 
 
@@ -158,14 +159,17 @@ async def _purge(services: Services, paths: frozenset[str]) -> None:
         await services.ingest.delete_document("local", path)
 
 
-async def _hide_changed(services: Services, checked: Checked) -> None:
+async def _hide_changed(services: Services, checked: Checked) -> bool:
     """Drop every stored document that is not what was checked. The sync gives a new group member their grants before
-    it reads any file, and may not finish, so old text or an old title must be gone first."""
+    it reads any file, and may not finish, so old text or an old title must be gone first. True when there was one."""
+    hidden = False
     for record in await services.store.list_documents("local"):
         path = record.source_doc_id
         wanted = (checked.hashes.get(path), checked.titles.get(path))
         if record.status == "active" and (record.content_sha256, record.title) != wanted:
             await services.ingest.delete_document("local", path)
+            hidden = True
+    return hidden
 
 
 async def _close(opened: OpenCompany) -> None:
@@ -193,6 +197,7 @@ class _Entry:
     admin: str | None = None
     unread: list[Unread] = field(default_factory=list)
     error: str | None = None
+    hidden: bool = False  # a reload dropped documents that were edited, and none has finished since
 
 
 class CompanyHost:
@@ -273,13 +278,19 @@ class CompanyHost:
         entry.users = []
         await _close(served.company)
 
-    async def check(self, slug: str) -> Check:
+    async def _find(self, slug: str) -> Company:
+        """The folder of that slug. An open company that came from another folder, or has none any more, is closed."""
         company = find_company(await self._companies(), slug)
-        if company is None:
-            raise HTTPException(status.HTTP_404_NOT_FOUND, UNKNOWN)
         entry = self._entries.get(slug)
         if entry is not None and not entry.lock.locked():
             await self._retire_if_replaced(entry, company)
+        if company is None:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, UNKNOWN)
+        return company
+
+    async def check(self, slug: str) -> Check:
+        company = await self._find(slug)
+        entry = self._entries.get(slug)
         if entry is None or entry.served is None:
             # Reading what a closed company has stored would mean opening it.
             return (await self._check_folder(company)).report
@@ -304,9 +315,7 @@ class CompanyHost:
         return result.report
 
     async def load(self, slug: str, fingerprint: str) -> Item:
-        company = find_company(await self._companies(), slug)
-        if company is None:
-            raise HTTPException(status.HTTP_404_NOT_FOUND, UNKNOWN)
+        company = await self._find(slug)
         entry = self._entries.setdefault(slug, _Entry())
         if entry.lock.locked():
             raise HTTPException(status.HTTP_409_CONFLICT, BUSY)
@@ -334,6 +343,8 @@ class CompanyHost:
         except Exception as exc:
             log.warning("company_load_failed", slug=slug, error=type(exc).__name__)
             entry.error = _sentence(exc)
+            if entry.served and entry.hidden:
+                entry.error += f" {HIDDEN}"
         finally:
             entry.source = entry.task = None
             entry.lock.release()
@@ -350,7 +361,7 @@ class CompanyHost:
             services = opened.services
             users = await asyncio.to_thread(manifest_users, source.checked.root)
             await services.revocation.audit("demo", "demo_load", f"source:{source.name}")
-            await _hide_changed(services, source.checked)
+            entry.hidden |= await _hide_changed(services, source.checked)
             report = await services.ingest.sync(source)
             outcome = load_outcome(report)
             # The check parsed these, so the load ran short of something. What was stored for them is now out of date.
@@ -362,6 +373,7 @@ class CompanyHost:
             entry.users = users
             entry.admin = await _first_admin(services, users)
             entry.unread = outcome.unread
+            entry.hidden = False
             entry.fingerprint = source.checked.fingerprint
             if served is None:
                 entry.served = _Served(opened, self._company_app(slug, services), source.checked.root)
