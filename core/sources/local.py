@@ -28,6 +28,7 @@ from __future__ import annotations
 import hashlib
 import os
 import re
+import stat
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -69,6 +70,21 @@ class _Builder:
 
     def warn(self, msg: str) -> None:
         self.warnings.append(msg)
+
+
+def _is_junction(path: str) -> bool:
+    """True for an NTFS junction. `os.path.isjunction` is 3.12+; on 3.11 fall back to the reparse-point attribute.
+
+    A no-op (False) where neither exists, e.g. POSIX on 3.11. Symlinks are checked separately by the caller.
+    """
+    isjunction = getattr(os.path, "isjunction", None)
+    if isjunction is not None:
+        return bool(isjunction(path))
+    try:
+        attrs = getattr(os.lstat(path), "st_file_attributes", 0)
+    except OSError:
+        return False
+    return bool(attrs & stat.FILE_ATTRIBUTE_REPARSE_POINT)
 
 
 class LocalFolderSource:
@@ -175,7 +191,7 @@ class LocalFolderSource:
             keep = []
             for d in sorted(dirnames):
                 full = os.path.join(dirpath, d)
-                if os.path.islink(full) or os.path.isjunction(full):
+                if os.path.islink(full) or _is_junction(full):
                     b.warn(f"skipped linked directory {_rel(root, full)!r}")
                 else:
                     keep.append(d)
