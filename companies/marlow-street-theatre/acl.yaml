@@ -1,0 +1,23 @@
+# Marlow Street Theatre, an invented company (format: core/sources/local.py).
+users: [nora, ada, kit, sam, ivy, ben]
+admins: [nora]   # being admin opens no documents; nora reads what her groups and rules give her
+groups:
+  company: ["group:planning", "group:technical", "group:front-of-house"]
+  planning: ["group:creative", "group:office"]
+  creative: ["user:ada", "user:kit"]
+  office: ["user:nora", "user:ben"]
+  technical: ["user:sam"]
+  front-of-house: ["user:ivy"]
+folders:
+  productions: { viewers: ["group:creative"] }
+  productions/stage: { viewers: ["group:technical"] }   # as well as the creative team, from productions
+  office: { viewers: ["group:office"] }
+  front-of-house: { viewers: ["group:front-of-house"] }
+documents:
+  welcome.md: { viewers: ["user:*"] }
+  staff-notices.txt: { viewers: ["group:company"] }
+  season-plan.md: { viewers: ["group:planning"] }
+  productions/costume-budget.md: { owners: ["user:ben"] }          # ben holds the money
+  office/funding.md: { viewers: ["user:ada"] }                     # plus the office, from the folder
+  front-of-house/box-office.md: { viewers: ["user:nora"] }
+  # drafts/studio-closure.md has no rule on purpose: nobody can open it

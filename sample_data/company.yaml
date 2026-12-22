@@ -1,0 +1,9 @@
+# What the demo page shows for the bundled sample. Display only: access is in acl.yaml.
+# The first question is asked when the company opens.
+name: Brackenfold Instruments
+questions:
+  - { label: Salary bands, question: "What are the salary bands for a Senior Engineer?" }
+  - { label: Vacation days, question: "How many vacation days do employees get?" }
+  - { label: Workforce plan, question: "Which roles are cut by the workforce reduction plan?" }
+  - { label: Project Kestrel, question: "What is project Kestrel?" }
+  - { label: Closing time, question: "What time does the office close?" }

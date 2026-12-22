@@ -46,3 +46,8 @@ classifier/model/
 
 # Agent git worktrees (temporary)
 .claude/worktrees/
+
+# Companies dropped into the demo are never committed; the README and the bundled one are.
+companies/*
+!companies/README.md
+!companies/marlow-street-theatre/
