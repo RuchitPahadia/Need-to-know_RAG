@@ -512,7 +512,10 @@ async def _demo(settings: Settings, port: int, open_browser: bool) -> None:
     """Check the stack first, so a failure is one line and not a traceback from the server's startup."""
     import uvicorn
 
+    import psycopg
+
     from api.demo import DemoRefused, check_sample_only, create_demo_app
+    from core.authz import AuthzUnavailable
     from core.services import open_services
 
     url = f"http://127.0.0.1:{port}/demo"
@@ -543,6 +546,8 @@ async def _demo(settings: Settings, port: int, open_browser: bool) -> None:
     except Exception as exc:
         if started:
             raise
+        if not isinstance(exc, (AuthzUnavailable, psycopg.Error)):
+            raise _fail(f"The demo could not start ({type(exc).__name__}).") from None
         raise _fail(
             f"Cannot reach the stack ({type(exc).__name__}). Start it (scripts\\demo.ps1 on Windows), "
             "then run `nkrag seed`."

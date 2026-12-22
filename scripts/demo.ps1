@@ -40,14 +40,10 @@ try {
     }
 
     $status = (& $PowerShellExe -NoProfile -ExecutionPolicy Bypass -File $Stack status | Out-String)
-    $healthy = ($LASTEXITCODE -eq 0)
-    if ($healthy -and (Test-Configured 'OPENFGA_STORE_ID')) {
-        Write-Host '[demo] the dev stack is already running; it will be left running'
-    } else {
-        $owned = ($status -match 'openfga\s*:\s*not running') -and ($status -match 'postgres\s*:\s*not running')
-        & $PowerShellExe -NoProfile -ExecutionPolicy Bypass -File $Stack up
-        if ($LASTEXITCODE -ne 0) { throw 'demo: the dev stack did not start (see the messages above)' }
-    }
+    $owned = ($status -match 'openfga\s*:\s*not running') -and ($status -match 'postgres\s*:\s*not running')
+    # `up` even when healthy: it reuses what runs, and gives this checkout the current URLs and OpenFGA ids.
+    & $PowerShellExe -NoProfile -ExecutionPolicy Bypass -File $Stack up
+    if ($LASTEXITCODE -ne 0) { throw 'demo: the dev stack did not start (see the messages above)' }
 
     & uv run nkrag demo --port $Port --open
     $exitCode = $LASTEXITCODE
