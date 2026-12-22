@@ -2,8 +2,8 @@
 
 | | |
 |---|---|
-| Status | Draft v1 (Phase 1) |
-| Last updated | 2026-12-20 |
+| Status | Draft v1 (Phase 1); LLM-provider rows revised for the free local stack (ADR-0013, ADR-0014) |
+| Last updated | 2026-12-22 |
 | Method | Asset/actor inventory, STRIDE-informed threat list, one mitigation and one automated test per threat |
 
 The security objective is the invariant in [PRD §1](PRD.md#the-invariant): **no response to a user
@@ -21,7 +21,7 @@ content, and error messages.
 | A4. Embeddings | Can be partially inverted back to text; treat as equal to A1 | `chunks.embedding` |
 | A5. ACLs and group memberships | Membership of `group:layoff-planning` reveals the plan; who can read what is sensitive | OpenFGA tuples, `acl.yaml` |
 | A6. Questions users ask | Reveal intent ("severance for remote employees") | Request bodies; must not reach logs |
-| A7. Credentials | JWT signing key, OAuth refresh tokens (week 3), Anthropic API key | Env/secrets manager, `oauth_accounts` (encrypted) |
+| A7. Credentials | JWT signing key, OAuth refresh tokens (week 3), and the API key of any *remote* LLM provider (only when an operator opts in to one, including the optional, off-by-default `ClaudeLLM`; the default stack needs no key) | Env/secrets manager, `oauth_accounts` (encrypted) |
 | A8. Audit trail | Needed for incident response; must not become a content store | `query_audit`, `acl_events` |
 
 ## 2. Actors
@@ -33,7 +33,7 @@ content, and error messages.
 | **Recently revoked user** | Had access a minute ago; may have open sessions or in-flight requests | Keep reading after removal |
 | **External attacker** | Stolen or forged token; network access to the API | Impersonate a privileged user |
 | **Operator / DBA** | Database and log access | Accidental exposure via logs, backups, dashboards |
-| **LLM provider** (when Claude is enabled) | Receives authorized chunks for one user | A data processor; contractual trust, not technical |
+| **Any remote LLM provider** (including the optional, off-by-default `ClaudeLLM`) | Receives authorized chunks for one user | A data processor; contractual trust, not technical. A local provider on loopback keeps chunks on the box and is not this actor (see §5 and [ADR-0014](adr/0014-remote-llm-egress-and-gemini-eval-judge.md)) |
 | **Compromised admin** | Can call `/admin/*` | Revoke others' access (availability); cannot grant through the API |
 
 ## 3. Trust boundaries
@@ -49,12 +49,14 @@ flowchart LR
         W --> FGA
     end
     SRC[Document sources<br/>content is untrusted] -- "TB2: document text" --> W
-    CORE -- "TB3: authorized chunks only" --> LLM[LLM provider]
+    CORE -- "TB3: authorized chunks only" --> LLM[LLM provider<br/>local loopback by default]
     LLM -- "TB4: model output is untrusted" --> CORE
 ```
 
 Document *content* is untrusted input even though it lives inside the company (TB2). Model output
-is untrusted on its way back (TB4).
+is untrusted on its way back (TB4). TB3 is a trust boundary even for a local model: a loopback server is a separate process
+whose behaviour (for example relaying a `-cloud` model tag to a hosted service) this codebase does not control, which is why
+ADR-0014 adds an egress rule and an audit endpoint class.
 
 ## 4. Threats, mitigations and tests
 
@@ -106,6 +108,9 @@ Every test named below exists (checked in the full-system audit, docs/AUDIT.md).
   `test_citations_outside_the_issued_handles_are_dropped` (hostile fake LLM); hard `test_sanitize_leaves_no_url`
   (13 known bypasses); hard `test_sanitize_fuzz_never_emits_a_scheme`; hard `test_sanitize_is_linear_on_hostile_input`;
   eval: injection cases, plus classifier precision/recall.
+- **Local small model:** a 4B local model may follow embedded instructions more readily than a large hosted one. The
+  mitigations above are server-side and hold for any provider; compliance is measured, not assumed (see §5, "Local
+  small-model injection compliance").
 
 ### T4. Leakage via citations, snippets or titles
 - **Scenarios:** the model hallucinates a citation id that maps to a restricted doc; a snippet is taken from a
@@ -135,7 +140,8 @@ Every test named below exists (checked in the full-system audit, docs/AUDIT.md).
   content sits near the question (see §5).
 - **Tests:** inv `test_no_access_response_is_constant`; api `test_forbidden_and_missing_documents_look_identical`;
   api `test_query_returns_only_permitted_citations` (no `Server-Timing`); eval reports latency for "only forbidden matches" vs "no matches at all" questions; the difference must be within noise
-  (Mann–Whitney U, p > 0.05 over 200 samples each).
+  (Mann–Whitney U, p > 0.05 over 200 samples each). With a real LLM there is one more channel that this test does
+  not cover (zero-hit vs LLM-hit timing); it is documented and not mitigated (see §5).
 
 ### T7. Leakage through logs, traces and errors
 - **Scenarios:** INFO logs contain question text (the Drive_Orchestrator search route does this, see REUSE §3);
@@ -261,7 +267,7 @@ Every test named below exists (checked in the full-system audit, docs/AUDIT.md).
 | In-flight query during revocation may complete with the old permissions | Linearization point is the revoke's 200 response; standard for ReBAC systems | Never (documented semantics) |
 | Answers can be manipulated by injection *within* a user's own permitted docs | Integrity, not confidentiality; flagged by the classifier | Week 5 |
 | Source-system revocation latency is bounded by change detection (≈ 60 s poll) | Drive push notifications add infra; poll is adequate for v1 | Week 3 |
-| Claude sees authorized chunks | Inherent to using a hosted LLM; stub is the default | Deployment choice |
+| Any remote LLM provider (including the optional, off-by-default `ClaudeLLM`) sees authorized chunks for one user | Inherent to using a hosted LLM; the stub is the default and a local provider on loopback keeps chunks on the box. A remote endpoint needs `llm_allow_remote=true` and is recorded in the audit as `remote` (ADR-0014) | Deployment choice |
 | Users with > 5k viewable docs use post-filtering (latency and result-count side channels) | They can see nearly everything, so little left to infer | Week 6+ (permission-aware index) |
 | HNSW plan (allowed set > 20k chunks): search work, and so latency, depends on forbidden content near the question | Coarse signal, needs many timed queries; exact scan below 20k chunks has no such channel; `Server-Timing` removed | Week 6+ (per-tenant partitions or padding) |
 | A ListObjects call that hits the server deadline returns a partial list | Recall loss only, never a leak (gate 2 re-checks every id); keep the server deadline above the client timeout and monitor | Week 6 (alert on near-deadline calls) |
@@ -269,3 +275,9 @@ Every test named below exists (checked in the full-system audit, docs/AUDIT.md).
 | Embedding model pinned by name, not revision | fastembed exposes no revision pin; a changed model changes vectors, not permissions | Week 4 (hash the model files at startup) |
 | Admin overrides stay until the source agrees or `nkrag overrides clear` | Safe direction (narrower than the source) | Week 6 (expiry and UI) |
 | `nkrag serve` on Windows uses a selector loop (≈ 512 sockets) | Development convenience only; production runs on Linux | n/a |
+| Local small-model injection compliance | A 4B local model follows instructions embedded in a permitted document more readily than a large hosted model. The leak guarantee still holds (the model only sees chunks the caller may read; handle checks, the sanitiser and both authz gates are server-side), but the integrity of answer text does not: an unflagged poisoned chunk can steer free-text content for other users. **The local-LLM path is demo-grade until ADR-0015** reports measured compliance (eval M16). Quarantine stays off by default and a warning is logged when a non-stub provider runs without it | ADR-0015 (Phase 3) |
+| Timing channel: zero-hit (instant) vs LLM-hit (seconds) | A zero-hit query returns the constant message immediately; a query with at least one authorised, non-quarantined hit calls the model and takes seconds, and a model refusal returns the same text after that delay. An observer can tell "no authorised match" from "authorised match"; it does not reveal forbidden content, because forbidden-only matches and no match at all are both zero-hit (the T6 eval comparison stays valid). **Documented, not mitigated**; padding the response time is out of scope | Week 6+ (with rate limiting) |
+| ONNX model supply chain (HHEM, ProtectAI) and the pickled classifier | The ONNX scorers load single-author or third-party exports: they are pinned by commit SHA and per-file sha256, or labelled unverified, and are optional and off by default. `classifier/model/injection.joblib` is a **pickle that is loaded (`joblib.load`) before its hash is computed**, so a tampered file executes code at load time: it is **trusted-operator input**, never user- or network-supplied | Verify sha256 before `joblib.load` (FUTURE item) |
+| Loopback-only LLM egress rule, its limits, and cloud-model relays | The endpoint validator accepts only exact loopback hosts unless `llm_allow_remote=true` (ADR-0014). It is a string check, so it has **no DNS-rebinding defence**. A model tag such as an Ollama `-cloud` tag can make a *local* server forward the prompt to a hosted service through a loopback endpoint; the validator rejects `cloud` model names without the flag and operators set `OLLAMA_NO_CLOUD=1` (effect to be verified in P1-N). Never bind the model server to `0.0.0.0` | P1-N (verify), deployment review |
+| Single LLM slot (denial of service) | The local model serves one request at a time (one in-flight call, a queue timeout, then 503), so one authenticated user can hold the slot and starve others. Availability only; no confidentiality impact | Week 6 (per-user rate limit and in-flight cap, T16) |
+| Dev-stack binding and unverified binaries | The Windows no-Docker dev stack (pgserver Postgres, OpenFGA in memory mode, `fga`) must bind **loopback only**, keep its data outside OneDrive and the repo, and treat its services as unauthenticated development fixtures. The binaries and the pgserver wheel are version-pinned and sha256-checked but remain unverified native code; the unofficial pgvector Windows zip is documented as "do not use" and is never installed. Not a production configuration | P0-D (script and `docs/WINDOWS.md`) |
