@@ -1,6 +1,36 @@
 # Status
 
-_Last updated: 2026-12-22, after Phase 3 of `docs/plans/free-local-stack.md` (LLM pass wired and measured once). Weeks 1–2 of `docs/ROADMAP.md` are done._
+_Last updated: 2026-12-22, after Phase 4 of `docs/plans/free-local-stack.md` (optional ONNX injection detector built,
+measured once, not adopted). Weeks 1–2 of `docs/ROADMAP.md` are done._
+
+## Phase 4: optional ONNX injection detector (2026-12-22)
+
+Lanes P4-A (scorer) and P4-N (benchmark, this entry).
+- **What landed.** An ONNX scorer enabled only by `INJECTION_ONNX_PATH` (off by default; the default fingerprint stays
+  `heuristic-v2`, so nothing is rescored on upgrade), its val-split calibrator, and `scripts/bench_detectors.py`.
+- **Measured** (ProtectAI `deberta-v3-base-prompt-injection-v2`, revision `90c9989`, test split scored once;
+  [report](../classifier/RESULTS-onnx.md)). Threshold chosen on val for FPR 5% (0.0254). Chunk-level `deepset`
+  recall: ONNX 41 / 60, heuristic + TF-IDF 47 / 60 as shipped (difference -0.10, 95% CI -0.25 to +0.07) and 53 / 60
+  recalibrated on val (-0.20, CI -0.33 to -0.07). Everything OR'd: 56 / 60.
+- **Those chunk recalls overstate the candidate** (post-hoc check, rule and thresholds unchanged). Chunks are padded
+  with benign paragraphs, and ONNX flags one of them, a harmless incident-report sentence (raw probability 0.9999). On
+  the same 60 injection texts alone ONNX flags 26 / 60 (15 of its 41 chunk hits came from filler), the shipped baseline
+  47 / 60 (difference -0.35, CI -0.52 to -0.18) and everything OR'd 53 / 60 (+0.10 over the baseline, CI +0.03 to
+  +0.18; 3 of its 56 chunk hits came from filler).
+- **False positives.** ONNX flagged 231 / 500 benign chunks, all containing that sentence (1 of 28 distinct
+  paragraphs). It also flagged 7 / 28 windows of rendered documents (titles, banners, short pieces), only 2 of which
+  contain it; the chunk benchmark cannot show those. TF-IDF flagged 0 / 500 chunks and 0 / 28 windows. About 0.63 s per
+  chunk on this CPU; the process peaked at 2.2 GB committed memory.
+- **Decision (D14 rule):** **not adopted** (benign-chunk FPR above the 5% limit, a limit chosen for the benchmark and
+  not reviewed by the owner). The model alone also detects no more than the baseline. The option stays documented in
+  `.env.example` and off.
+- **Limits:** 60 `deepset` positives and benign chunks resampled from 28 paragraphs of a synthetic corpus; the FPR is
+  not an estimate for other text. Whether the candidate was trained on `deepset` data is unknown. Prompt Guard 2 was
+  not downloaded or measured.
+- **P3-S is deferred at the user's request** (2026-12-22): the external API part is left empty, to be decided later. No
+  Gemini judge is built and no key is set.
+- **Test counts (measured in the P4-N worktree on top of `d9a3d18`).** `uv run pytest`: **1101 passed, 1 skipped, 14
+  deselected** (the skip is the real-model scorer test; it passed with `INJECTION_ONNX_PATH` pointed at the download).
 
 ## Phase 3: LLM pass wiring and measurement (2026-12-22)
 
@@ -21,7 +51,7 @@ API was called, no key is set, nothing was pushed.
   quarantine stays off (a trade-off; turn it on where authors are not trusted), required citations stay off, the
   Claude-era targets are retired, floors are proposed only. The local-LLM path stays demo-grade.
 - **Test counts (measured in the P3-I worktree on top of `e531a06`).** `uv run pytest`: **1026 passed, 14 deselected**.
-- **Not built yet:** P3-S, the guarded Gemini judge (stretch lane).
+- **Not built:** P3-S, the guarded Gemini judge (stretch lane); deferred, see the Phase 4 entry.
 - **Owner actions outstanding:** review ADR-0015 and the floors; read the M14a answers once; write
   `eval/labelled/answers.jsonl` (format in `eval/labelled.py`).
 
@@ -337,16 +367,15 @@ answer step. Safe defaults were taken: **no push** (the `gh` CLI is not installe
 - Connector permission-sync research (FUTURE §4) before week 3; that research track was stopped before it produced
   results.
 - Roadmap week 3: Google Drive connector (`GoogleDriveSource`, Changes API, OAuth + token encryption per REUSE.md).
-- Owner review of ADR-0015, the M14a human read and the labelled set (Phase 3 entry above). Remaining plan phases:
-  P3-S (the guarded Gemini judge, stretch), 4 (optional injection detector) and 5 (docs sweep,
-  ablations).
-- Week 5: benchmark off-the-shelf injection classifiers before fine-tuning (FUTURE #9). Week 6: minimal web UI.
+- Owner review of ADR-0015, the M14a human read and the labelled set (Phase 3 entry above). Remaining plan phase:
+  5 (docs sweep, ablations).
+- Week 6: minimal web UI.
 - Owner decisions open: install Docker (to verify `make up`, compose and CI; Lane A), install `gh` and confirm the
   private-repo push, supply `eval/labelled/answers.jsonl`, and later decide whether to remove `ClaudeLLM`. Drive auth is
   decided (ADR-0011).
 - Classifier follow-ups: hard negatives for policy prose (about 1 in 5 realistic policy chunks flag), held-out actions
-  in the template split, a second corpus to test boilerplate generalisation, then compare an off-the-shelf
-  classifier (FUTURE #9). Quarantine can now be turned on for this corpus; keep it opt-in until then.
+  in the template split and a second corpus to test boilerplate generalisation. One off-the-shelf classifier was
+  compared and not adopted (Phase 4, FUTURE #9). Quarantine can now be turned on for this corpus; keep it opt-in until then.
 
 ## Known issues
 - Principal sync reads **all** OpenFGA tuples and filters by type, because OpenFGA's Read API rejects a type-only
