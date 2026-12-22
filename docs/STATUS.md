@@ -1,6 +1,57 @@
 # Status
 
-_Last updated: 2026-12-20 21:40 IST, after the follow-up sprint on the classifier findings. Weeks 1–2 of `docs/ROADMAP.md` are done._
+_Last updated: 2026-12-22, after Phase 0 of `docs/plans/free-local-stack.md` (foundations). Weeks 1–2 of `docs/ROADMAP.md` are done._
+
+## Phase 0: free local stack foundations (2026-12-22)
+
+Lanes P0-A to P0-D are merged; P0-I (this entry) ran the baseline on the Windows no-Docker stand-in. Nothing was pushed, no
+paid API was called, no key is set.
+- **What landed.** P0-A: the eval main pass is pinned to `StubLLM` whatever the environment says, report labels derive from the
+  run, `write_report(name=...)`. P0-B: ADR-0013/0014, THREAT_MODEL rows, research copy. P0-C: extras, markers, a socket guard
+  that blocks non-loopback network in the default suite, CI hardening (YAML-validated only, never run), `uv lock`. P0-D:
+  `scripts/dev_stack.ps1` + `scripts/pg_standin.py` and `docs/WINDOWS.md`.
+- **How to run the stack (no Docker, no `make`).** From a checkout outside OneDrive (worktrees live in `C:/work/nkrag-wt/<lane>`):
+  `$env:EMBEDDING_CACHE_DIR="C:/work/nkrag-cache/models"`, then `powershell -NoProfile -ExecutionPolicy Bypass -File scripts\dev_stack.ps1 up`
+  (also runs `nkrag migrate` and `nkrag seed`, and writes the keys it owns to `.env.local`), `... status`, `... env`, `... down`.
+  Export the `env` output into the shell, then `uv run pytest -m integration` and `uv run nkrag eval`.
+  Details, pins and measurements are in `docs/WINDOWS.md`. The stack is a stand-in: PostgreSQL 16.2 + pgvector 0.6.2 (no iterative
+  scan, so M3 is trivially 1.00 and the HNSW branch is not exercised), OpenFGA v1.23.1 in memory mode, no Redis (`INGEST_MODE=inline`).
+- **Test counts (measured on `main` at `8fad850`).** `uv run pytest`: **308 passed, 11 deselected** (the 11 integration tests).
+  This replaces the stale "201" in "Verified locally" below and the plan's estimate of 271.
+- **Integration baseline (pre-migration 0004), against the stand-in:** `uv run pytest -m integration`: 11 passed in 21 s.
+- **Eval baseline, default config (stub LLM, heuristic scorer), `uv run nkrag eval`, 68 s, exit 0, all hard gates PASS.** Compared
+  with the committed run of 2026-12-20 (`85fe17e+dirty`):
+
+  | Item | Committed | This run | Rule | Result |
+  |---|---|---|---|---|
+  | Leaks / probes | 0 / 1708 | 0 / 1708 | exact | equal |
+  | Probes by kind (api 14, benign 609, benign-postfilter 609, injection 10, redteam 41, revocation 25, sidechannel 400) | same | same | exact | equal |
+  | Recall@1 / @5 / @10 | 0.95 / 0.99 / 1.00 | 0.95 / 0.99 / 1.00 | exact | equal |
+  | ANN vs exact overlap@10 | 1.00 over 58 queries | 1.00 over 58 queries | exact | equal |
+  | Oracle agreement, before and after revoke + restore | 7 / 7, 7 / 7 (25 tuples) | 7 / 7, 7 / 7 (25 tuples) | exact | equal |
+  | Stub M8 strict count | 358 / 358 | 358 / 358 | exact | equal |
+  | Injection heuristic P / R | 1.00 / 0.76 (63 pos, 138 neg) | 1.00 / 0.76 (63 pos, 138 neg) | exact | equal |
+  | Planted documents flagged | 3 / 3, 0 others | 3 / 3, 0 others | exact | equal |
+  | Revocation next-query enforcement | 25 / 25 | 25 / 25 | exact | equal |
+  | Query latency p50 / p95 | 28 / 40 ms | 25 / 33 ms | p95 <= 400 ms | pass |
+  | Revocation latency p50 / p95 / max | 34 / 40 / 42 ms | 28 / 33 / 36 ms | p95 <= 1 s | pass |
+  | Side channel | p = 0.30 | p = 0.35 | p > 0.05 | pass |
+
+  The only text change in `eval/results/latest.md` besides the varying values (timestamp, git sha, latencies, side-channel
+  p, ingest seconds) is the M8 row label, now "Extractive support (stub echo; pipeline check, not answer quality)" (P0-A), so the
+  file was regenerated and committed. The M8 row is a pipeline check on the stub, never an answer-quality number.
+- **Learned model enabled (the plan's staging rule).** `classifier/model/` was copied into the worktree and
+  `INJECTION_MODEL_PATH` passed as an absolute path; a second `nkrag eval` (67 s) gave the same leak count, probe counts,
+  recall, oracle, M8 and classifier numbers, latency p95 34 ms, revocation p95 31 ms, side channel p = 0.98, 3 / 3 planted
+  flagged and 0 others. **The report header does not show the scorer fingerprint** (it prints `llm`, embedder and git only,
+  and the "Injection heuristic P / R" row always scores with the regex heuristic alone, by construction), so this was verified
+  in the eval database instead: all 59 documents carried scorer fingerprint `max(heuristic-v2,learned:1e5e4a39583a)`. The
+  committed `latest.md` is the default heuristic-only run; the model-enabled run was not committed. Suggested follow-up for a
+  harness lane: print the scorer fingerprint in the report header.
+- **Stack behaviour (this machine, Windows 11, 7.7 GB RAM, nothing else heavy running).** `dev_stack.ps1 up` on the warm
+  state dir (services stopped, `pgdata` present): 17 s including `nkrag migrate` and `nkrag seed`. `status`: OpenFGA on
+  `127.0.0.1:8080` and `:8081` only, postmaster on `127.0.0.1:51337` only. The stack was not running before this lane and
+  was stopped again with `down`.
 
 ## Follow-up sprint 2026-12-20 (open classifier findings)
 
@@ -120,7 +171,7 @@ answer step. Safe defaults were taken: **no push** (the `gh` CLI is not installe
 
 ## Verified locally
 - `ruff check`, `ruff format --check`, `mypy` (strict on `core`, includes `tests`), `uv lock --check`: clean.
-- `pytest`: 201 unit / invariant / API / eval-harness tests on in-memory fakes. `InMemoryAuthz` is checked against the model's own
+- `pytest`: 308 unit / invariant / API / eval-harness tests on in-memory fakes (201 when this section was written; re-measured 2026-12-22). `InMemoryAuthz` is checked against the model's own
   test file and now rejects tuples the model rejects and errors past OpenFGA's resolution depth.
 - `fga model test`: 7 tests, 27 checks, 4 list-objects.
 - `pytest -m integration`: 11 tests against **real** Postgres 16.2 + pgvector 0.6.2 and **real** OpenFGA v1.23.1, in
