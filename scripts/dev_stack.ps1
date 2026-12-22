@@ -253,10 +253,11 @@ function Test-PostgresHealthy {
 function Get-Components {
     $state = Get-StackState
     $standin = Read-Json $StandinFile
-    $c = [ordered]@{ openfga = $null; supervisor = $null; postmaster = $null }
+    $c = [ordered]@{ openfga = $null; supervisor = $null; interpreter = $null; postmaster = $null }
     if ($null -ne $state) {
         $c.openfga = Get-RecordedProcess $state.openfga '^openfga$'
         $c.supervisor = Get-RecordedProcess $state.supervisor '^python'
+        if ($state.PSObject.Properties.Name -contains 'interpreter') { $c.interpreter = Get-RecordedProcess $state.interpreter '^python' }
         if ($state.PSObject.Properties.Name -contains 'postmaster') { $c.postmaster = Get-RecordedProcess $state.postmaster '^postgres$' }
     }
     if ($null -eq $c.postmaster -and $null -ne $standin) {
@@ -374,6 +375,8 @@ function Invoke-Up {
         $info = Read-Json $StandinFile
         $pm = Get-Process -Id ([int]$info.postmaster_pid)
         $stateHash['postmaster'] = New-ProcRecord $pm
+        # The venv python.exe is a launcher that starts the real interpreter; record both (pg_standin.json holds the real PID).
+        $stateHash['interpreter'] = New-ProcRecord (Get-Process -Id ([int]$info.pid))
         Save-Stack $stateHash
         Say "postgres ready: $($info.version)"
     }
@@ -412,13 +415,13 @@ function Invoke-Down {
         Invoke-Kill $c.openfga.Id   # OpenFGA has no graceful stop on Windows; memory store, nothing to flush
         Say "stopped openfga pid $($c.openfga.Id)"
     }
-    if ($null -ne $c.supervisor -or $null -ne $c.postmaster) {
+    if ($null -ne $c.supervisor -or $null -ne $c.interpreter -or $null -ne $c.postmaster) {
         New-Item -ItemType Directory -Force -Path $RunDir | Out-Null
         Set-Content -Path $Sentinel -Value 'stop' -Encoding ASCII   # clean path: pg_standin runs pg_ctl stop -m fast
         $deadline = (Get-Date).AddSeconds(40)
         while ((Get-Date) -lt $deadline) {
             $c = Get-Components
-            if ($null -eq $c.supervisor -and $null -eq $c.postmaster) { break }
+            if ($null -eq $c.supervisor -and $null -eq $c.interpreter -and $null -eq $c.postmaster) { break }
             Start-Sleep -Milliseconds 500
         }
         $c = Get-Components
@@ -427,7 +430,7 @@ function Invoke-Down {
             & (Join-Path $PgBin 'pg_ctl.exe') stop -D $PgData -m fast -w -t 20 | Out-Null
             $c = Get-Components
         }
-        foreach ($key in 'supervisor', 'postmaster') {
+        foreach ($key in 'supervisor', 'interpreter', 'postmaster') {
             if ($null -ne $c[$key]) { Say "forcing $key pid $($c[$key].Id)"; Invoke-Kill $c[$key].Id }
         }
     }

@@ -67,7 +67,8 @@ the calling Python process. `scripts/pg_standin.py` therefore uses pgserver only
 - `postgres.exe -h 127.0.0.1 -p 51337 -c listen_addresses=127.0.0.1`. Verified with `Get-NetTCPConnection -State Listen`: the
   postmaster listens only on `127.0.0.1:51337` (nothing on `::1`, nothing on `0.0.0.0`).
 - It creates database `nkrag` and `CREATE EXTENSION vector`. `nkrag_eval` is created by the eval harness.
-- It writes its own PID and the postmaster PID to `run\pg_standin.json`, and shuts the server down cleanly when
+- It writes its own PID and the postmaster PID to `run\pg_standin.json` (`dev_stack.ps1` also records the venv `python.exe`
+  launcher, which starts the real interpreter, in `run\stack.json`), and shuts the server down cleanly when
   `run\pg_standin.stop` appears (or on Ctrl-C, Ctrl-Break, SIGTERM).
 
 ## OpenFGA flags (all confirmed against `openfga.exe run --help` of v1.23.1)
@@ -86,8 +87,10 @@ The defaults of `--http-addr` and `--grpc-addr` are `0.0.0.0`, and the Prometheu
 ## OneDrive
 
 The repository lives under OneDrive on the author's machine, which is hostile to databases and model caches (sync locks,
-partial uploads, a live data directory copied mid-write). `dev_stack.ps1` and `pg_standin.py` refuse any `DEVSTACK_DIR`, data
-dir or `EMBEDDING_CACHE_DIR` whose resolved path is inside OneDrive (a `\OneDrive...\` segment or the `%OneDrive%` roots).
+partial uploads, a live data directory copied mid-write). `dev_stack.ps1` refuses any `DEVSTACK_DIR`, data dir or
+`EMBEDDING_CACHE_DIR` whose resolved path is inside OneDrive (a `\OneDrive...\` segment, which also covers
+`OneDrive - <org>`, or one of the `%OneDrive%`, `%OneDriveConsumer%`, `%OneDriveCommercial%` roots); `pg_standin.py` re-checks
+`DEVSTACK_DIR` and the data dir with the same rule, before it creates or opens anything, in case it is run directly.
 `EMBEDDING_CACHE_DIR` defaults to `.cache/models` under the repository, so running from a checkout inside OneDrive without
 setting it fails with that message by design. Run lanes from `C:/work/nkrag-wt/<lane>` and keep model caches in
 `C:/work/nkrag-cache`.
@@ -100,8 +103,11 @@ setting it fails with that message by design. Run lanes from `C:/work/nkrag-wt/<
 
 ## Limits of the stand-in
 
-- pgvector 0.6.2 has **no iterative index scan**. The eval's M3 (filtered recall) is therefore trivially 1.00 here and the HNSW
-  branch is never exercised; the Docker stack (pgvector 1.0.0) is the only place that path can be checked.
+- pgvector 0.6.2 has **no iterative index scan** (`core/store_pg.py` logs `iterative_scan: false` and then forces every
+  permission-filtered search onto the exact path). The eval's M3 (filtered recall) is therefore trivially 1.00 here, and the
+  filtered HNSW branch with iterative scans is never taken. HNSW indexes themselves exist in 0.6.2 and
+  `test_exact_and_hnsw_paths_agree` passes, but because `iterative_scan` is false both of its stores run the exact path, so
+  that test does not exercise HNSW on this stack. The Docker stack (pgvector 1.0.0) is the only place that path can be checked.
 - PostgreSQL 16.2, not 17; OpenFGA in memory mode, not Postgres-backed. The Docker compose file, GitHub Actions and Redis
   queue mode (`INGEST_MODE=queue`, arq worker) are **UNVERIFIED** on Windows; the stand-in runs `INGEST_MODE=inline`.
 - Redis is skipped. Nothing in `up` starts it.

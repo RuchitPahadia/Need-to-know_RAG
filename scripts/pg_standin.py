@@ -20,6 +20,7 @@ import contextlib
 import importlib.util
 import json
 import os
+import re
 import signal
 import subprocess
 import sys
@@ -42,8 +43,20 @@ def log(message: str) -> None:
     print(f"[pg_standin] {message}", flush=True)  # status text only: never queries, rows or credentials
 
 
+def in_onedrive(path: Path) -> bool:
+    """Same rule as dev_stack.ps1: a `\\OneDrive*\\` path segment, or inside a %OneDrive*% root."""
+    full = str(path.resolve()).replace("/", "\\").rstrip("\\") + "\\"
+    if re.search(r"\\onedrive[^\\]*\\", full, re.IGNORECASE):
+        return True
+    for name in ("OneDrive", "OneDriveConsumer", "OneDriveCommercial"):
+        root = os.environ.get(name)
+        if root and full.lower().startswith(root.replace("/", "\\").rstrip("\\").lower() + "\\"):
+            return True
+    return False
+
+
 def refuse_onedrive(path: Path, what: str) -> None:
-    if "\\onedrive\\" in (str(path.resolve()).lower() + "\\").replace("/", "\\"):
+    if in_onedrive(path):
         raise SystemExit(f"refusing {what} {path}: it resolves into OneDrive (sync would corrupt a live database)")
 
 
@@ -167,9 +180,6 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--devstack-dir", required=True, type=Path)
     parser.add_argument("--port", type=int, default=DEFAULT_PORT)
     args = parser.parse_args(argv)
-    # The launcher passes no redirected handles (see dev_stack.ps1), so this process writes its own log.
-    (args.devstack_dir / "logs").mkdir(parents=True, exist_ok=True)
-    sys.stdout = sys.stderr = (args.devstack_dir / "logs" / "pg_standin.log").open("a", buffering=1, encoding="utf-8")
 
     devstack: Path = args.devstack_dir.resolve()
     pgdata = devstack / "pgdata"
@@ -177,9 +187,11 @@ def main(argv: list[str] | None = None) -> int:
     pidfile = run_dir / "pg_standin.json"
     sentinel = run_dir / "pg_standin.stop"
     for path, what in ((devstack, "DEVSTACK_DIR"), (pgdata, "data dir")):
-        refuse_onedrive(path, what)
+        refuse_onedrive(path, what)  # before anything is created or opened
     run_dir.mkdir(parents=True, exist_ok=True)
     (devstack / "logs").mkdir(parents=True, exist_ok=True)
+    # The launcher passes no redirected handles (see dev_stack.ps1), so this process writes its own log.
+    sys.stdout = sys.stderr = (devstack / "logs" / "pg_standin.log").open("a", buffering=1, encoding="utf-8")
     sentinel.unlink(missing_ok=True)
     pidfile.unlink(missing_ok=True)
 
