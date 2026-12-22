@@ -29,6 +29,7 @@ import hashlib
 import os
 import re
 import stat
+from collections import Counter
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -187,6 +188,7 @@ class LocalFolderSource:
         """Regular files under docs/, never following symlinks or junctions (THREAT_MODEL T13)."""
         root = self.docs_dir.resolve()
         found: dict[str, datetime] = {}
+        unsupported: Counter[str] = Counter()
         for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
             keep = []
             for d in sorted(dirnames):
@@ -199,7 +201,9 @@ class LocalFolderSource:
             for f in sorted(filenames):
                 full = os.path.join(dirpath, f)
                 rel = _rel(root, full)
-                if Path(f).suffix.lower() not in SUPPORTED_MIME:
+                suffix = Path(f).suffix.lower()
+                if suffix not in SUPPORTED_MIME:
+                    unsupported[suffix] += 1
                     continue
                 if os.path.islink(full):
                     b.warn(f"skipped symlink {rel!r}")
@@ -208,6 +212,8 @@ class LocalFolderSource:
                     b.warn(f"skipped {rel!r}: resolves outside the document root")
                     continue
                 found[rel] = datetime.fromtimestamp(os.stat(full).st_mtime, tz=UTC)
+        for suffix, count in sorted(unsupported.items()):
+            b.warn(f"skipped {count} file(s) of an unsupported type: {suffix or '(no extension)'}")
         return found
 
     def fetch(self, entry: SourceEntry) -> SourceDocument:
