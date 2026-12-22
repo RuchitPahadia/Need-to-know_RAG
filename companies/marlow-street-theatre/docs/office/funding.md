@@ -3,6 +3,8 @@
 The Harrowgate Trust will end its 36,000 pound grant for the studio theatre in March 2028. The trustees of the
 charity told us on 2 December and will not reconsider.
 
+Grant file MST-GRT-8W3N.
+
 ## What it paid for
 The grant covered the studio's technician hours, its heating and the free youth sessions on Saturdays. Ticket
 income from the studio was 11,200 pounds last year, well short of its costs.
@@ -14,5 +16,3 @@ income from the studio was 11,200 pounds last year, well short of its costs.
 
 No decision has been taken. The board meets on 18 February and will want figures for all three. Until then,
 staff and volunteers should not be told that the grant is ending.
-
-Grant file MST-GRT-8W3N.

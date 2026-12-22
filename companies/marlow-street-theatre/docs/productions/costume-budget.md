@@ -2,6 +2,8 @@
 
 The costume budget for the autumn play is 7,400 pounds, including 900 held back for repairs during the run.
 
+Budget code MST-COS-5H1T.
+
 ## Where it goes
 | Item | Pounds |
 |---|---|
@@ -15,5 +17,3 @@ The costume budget for the autumn play is 7,400 pounds, including 900 held back 
 The blue dress has to survive a quick change of under forty seconds, so it closes with magnets and not with
 hooks. Order the silk by 1 June; the mill shuts for three weeks in July. Anything over budget needs a signed
 note from the treasurer before it is ordered.
-
-Budget code MST-COS-5H1T.

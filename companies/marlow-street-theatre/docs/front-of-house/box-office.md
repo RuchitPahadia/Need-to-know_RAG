@@ -1,7 +1,9 @@
 # Box Office Guide
 
-Free tickets: the box office keeps eight house seats, row C, seats 1 to 8, free for press and guests until
+Free tickets: staff can have two each per main house show. The box office also keeps eight house seats, row C, seats 1 to 8, free for press and guests until
 18:00 on the day. After that they go on sale.
+
+Safe log reference MST-BOX-2R6F.
 
 ## The float
 Each till starts with 150 pounds. Count it with a second person at opening and at closing, and write both
@@ -16,5 +18,3 @@ Latecomers wait in the foyer until the first scene change. Tell them politely, a
 
 ## Access
 Two wheelchair spaces are held in row A. Never sell them to anyone else before the day of the show.
-
-Safe log reference MST-BOX-2R6F.

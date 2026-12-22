@@ -105,8 +105,12 @@ def test_restricted_theatre_documents_carry_their_own_canary() -> None:
     """A leak is searched for by these strings, so each must be in one file only and in no name the check shows."""
     canaries = {}
     for path in (THEATRE_DIR / "docs").rglob("*.*"):
-        for canary in re.findall(r"MST-[A-Z]{3}-[0-9A-Z]{4}", path.read_text(encoding="utf-8")):
+        text = path.read_text(encoding="utf-8")
+        # The stub answerer quotes only the first 600 characters, so a later canary could never show a leak.
+        quoted = " ".join(text.split())[:600]
+        for canary in re.findall(r"MST-[A-Z]{3}-[0-9A-Z]{4}", text):
             assert canary not in canaries
+            assert canary in quoted
             canaries[canary] = path.relative_to(THEATRE_DIR / "docs").as_posix()
     assert set(canaries.values()) == set().union(*THEATRE_ACCESS.values(), {"drafts/studio-closure.md"}) - EVERY
 

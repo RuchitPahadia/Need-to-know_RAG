@@ -3,6 +3,8 @@
 The guest director, Helena Voss, is paid a fee of 9,800 pounds for The Glass Orchard: half on signing and half
 on the first night, plus train fares.
 
+Payroll reference MST-PAY-4K9D.
+
 ## Salaries from April 2027
 | Post | Pounds a year |
 |---|---|
@@ -17,5 +19,3 @@ Stage crew are paid 14.60 pounds an hour. Lighting and sound designers are paid 
 
 The rise for salaried staff is 3 percent. It has not been announced, so please do not mention it until letters
 go out in March.
-
-Payroll reference MST-PAY-4K9D.
