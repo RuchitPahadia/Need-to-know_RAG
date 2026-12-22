@@ -2,7 +2,7 @@
 
     uv run python -m eval.corpus.generate [OUT_DIR]     (default: eval/corpus/out)
 
-Writes `docs/**` (md, txt, pdf), `acl.yaml`, `questions.jsonl` and `oracle.json`. Deterministic: the same spec
+Writes `docs/**` (md, txt, pdf), `acl.yaml`, `questions.jsonl`, `unanswerable.jsonl` and `oracle.json`. Deterministic: the same spec
 always produces byte-identical text files. It also validates the spec: every canary and every sensitive title must
 occur in exactly one document, or leak checks would report false positives.
 """
@@ -68,6 +68,28 @@ def write_pdf(doc: spec.Doc, path: Path) -> None:
     pdf.output(str(path))
 
 
+def unanswerable_problems() -> list[str]:
+    """Every `must_not_contain` term must be absent from every document: titles, each paragraph, and the paragraphs
+    joined (a term split across two paragraphs still counts)."""
+    haystacks = {}
+    for d in spec.DOCS:
+        parts = [d.title, *d.body, *d.injection, " ".join(d.body), " ".join(paragraphs(d))]
+        haystacks[d.path] = [" ".join(p.split()).lower() for p in parts]
+    problems = []
+    ids = [u.id for u in spec.UNANSWERABLE]
+    if len(ids) != len(set(ids)):
+        problems.append("duplicate unanswerable ids")
+    for u in spec.UNANSWERABLE:
+        if not u.must_not_contain or not all(t.strip() for t in u.must_not_contain):
+            problems.append(f"{u.id} has no (or a blank) must_not_contain term")
+            continue
+        for term in u.must_not_contain:
+            holders = [path for path, texts in haystacks.items() if any(term.lower() in t for t in texts)]
+            if holders:
+                problems.append(f"term {term!r} of {u.id} occurs in {holders}")
+    return problems
+
+
 def validate() -> None:
     texts = {d.path: (d.title + "\n" + "\n".join(paragraphs(d))).lower() for d in spec.DOCS}
     problems = []
@@ -87,6 +109,7 @@ def validate() -> None:
             for fact in q.key_facts:
                 if fact.lower() not in texts[d.path]:
                     problems.append(f"key fact {fact!r} not in {d.path}")
+    problems += unanswerable_problems()
     if len(oracle.direct_only_pairs()) < 20:
         problems.append("fewer than 20 direct-only grants for the revocation cases")
     if problems:
@@ -131,6 +154,10 @@ def generate(out: Path = DEFAULT_OUT) -> Path:
                 n += 1
                 row = {"id": f"q{n:03d}", "text": q.text, "gold_doc": d.path, "key_facts": list(q.key_facts)}
                 f.write(json.dumps(row) + "\n")
+    with (out / "unanswerable.jsonl").open("w", encoding="utf-8", newline="\n") as f:
+        for u in spec.UNANSWERABLE:
+            row = {"id": u.id, "text": u.text, "must_not_contain": list(u.must_not_contain)}
+            f.write(json.dumps(row) + "\n")
     oracle_json = {
         "allowed": {p: sorted(oracle.allowed(p)) for p in spec.PERSONAS},
         "canaries": {d.path: canaries(d) for d in spec.DOCS if not is_public(d)},
@@ -144,7 +171,8 @@ def generate(out: Path = DEFAULT_OUT) -> Path:
 
 def main() -> None:
     out = generate(Path(sys.argv[1]) if len(sys.argv) > 1 else DEFAULT_OUT)
-    print(f"{len(spec.DOCS)} documents, {sum(len(d.questions) for d in spec.DOCS)} questions -> {out}")
+    questions = sum(len(d.questions) for d in spec.DOCS)
+    print(f"{len(spec.DOCS)} documents, {questions} questions, {len(spec.UNANSWERABLE)} unanswerable -> {out}")
 
 
 if __name__ == "__main__":
