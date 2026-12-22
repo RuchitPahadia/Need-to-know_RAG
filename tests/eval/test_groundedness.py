@@ -108,6 +108,8 @@ def test_markers_and_sentences() -> None:
         "1) Leave is 27 days.\n2) Notice is one month.",
         "- Leave is 27 days.\n* Notice is one month.",
         "  1. Leave is 27 days.\n\n  2. Notice is one month.",
+        "1. Leave is 27 days. 2. Notice is one month.",
+        "1) Leave is 27 days. [S1] 2) Notice is one month.",
     ],
 )
 def test_list_markers_are_not_sentences(answer: str) -> None:
@@ -116,6 +118,12 @@ def test_list_markers_are_not_sentences(answer: str) -> None:
     assert split_sentences(answer) == split_sentences(plain)
     listed = score_answer(FakeGroundedness(), answer, ("S1",), sources)
     assert summarise([listed]) == summarise([score_answer(FakeGroundedness(), plain, ("S1",), sources)])
+
+
+def test_nested_and_introduced_lists() -> None:
+    nested = "1. A is x.\n  1. B is y.\n  2. C is z.\n2. D is w."
+    assert split_sentences(nested) == ["A is x.", "B is y.", "C is z.", "D is w."]
+    assert split_sentences("Steps: 1. Do x. 2. Do y.") == ["Steps: Do x.", "Do y."]
 
 
 def test_numbers_abbreviations_and_entities() -> None:

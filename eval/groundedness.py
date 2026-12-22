@@ -49,7 +49,8 @@ _SENTENCE_END = re.compile(
     r"(?!(?<=\b[Nn]o\.)\s+\d)\s+|\n+"
 )
 _BULLET = re.compile(r"^[ \t]*[-*+\u2022][ \t]+(?=\S)")
-_ENUMERATOR = re.compile(r"^[ \t]*(\d{1,3})[.)][ \t]+(?=\S)")
+# a list number at a line start, or inline after punctuation
+_ENUMERATOR = re.compile(r"(^[ \t]*|[.!?:;][ \t]+)(\d{1,3})[.)][ \t]+(?=\S)", re.MULTILINE)
 _WORD = re.compile(r"\w+")
 _PIECE = re.compile(r"\S{1,64}")  # a word; a very long unbroken run is cut so it can still be windowed
 _PLACEHOLDER = re.compile(r"\{(premise|hypothesis)\}")
@@ -97,18 +98,18 @@ def strip_markers(text: str) -> str:
 
 
 def _strip_list_markers(text: str) -> str:
-    """Drop bullets and list numbers. A number counts only if it is 1 or follows the previous one, so that a line
-    opening with a numeric answer ("27. That is ...") keeps it."""
-    lines = []
-    previous = 0
-    for raw in text.splitlines():
-        line = _BULLET.sub("", raw)
-        found = _ENUMERATOR.match(line)
-        if found and int(found.group(1)) in (1, previous + 1):
-            previous = int(found.group(1))
-            line = line[found.end() :]
-        lines.append(line)
-    return "\n".join(lines)
+    """Drop bullets and list numbers, at line starts or inline. A number counts only if it is 1 or one more than a
+    number already dropped, so that text opening with a numeric answer ("27. That is ...") keeps it."""
+    seen: set[int] = set()
+
+    def drop(found: re.Match[str]) -> str:
+        number = int(found.group(2))
+        if number != 1 and number - 1 not in seen:
+            return found.group()
+        seen.add(number)
+        return found.group(1)
+
+    return _ENUMERATOR.sub(drop, "\n".join(_BULLET.sub("", line) for line in text.splitlines()))
 
 
 def split_sentences(text: str) -> list[str]:
