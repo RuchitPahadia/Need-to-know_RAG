@@ -16,11 +16,11 @@ from pathlib import Path
 from typing import Any, TypeVar
 from uuid import UUID
 
-import httpx
 import typer
 from pydantic import ValidationError
 
 from api.schemas import MAX_K, MAX_QUESTION_CHARS
+from core.authz_setup import init_authz_store as init_authz_store  # eval/harness.py imports it from here
 from core.config import PROJECT_ROOT, Settings, get_settings
 from core.logging import configure_logging
 
@@ -31,7 +31,6 @@ T = TypeVar("T")
 
 # Anchored to the project root, like core.config's env files: running from another directory must not
 # write a second .env.local that the app never reads (audit config#0).
-MODEL_JSON = PROJECT_ROOT / "authz" / "model.json"
 ENV_LOCAL = PROJECT_ROOT / ".env.local"
 SAMPLE_DATA = PROJECT_ROOT / "sample_data"
 
@@ -73,20 +72,6 @@ def write_env_local(values: dict[str, str], path: Path = ENV_LOCAL) -> None:
     kept = [ln for ln in lines if ln.split("=", 1)[0].strip() not in values]
     kept += [f"{k}={v}" for k, v in values.items()]
     path.write_text("\n".join(kept) + "\n", encoding="utf-8")
-
-
-def init_authz_store(settings: Settings, *, name: str = "nkrag") -> tuple[str, str]:
-    """Create (or reuse) an OpenFGA store and upload authz/model.json. Returns (store_id, model_id)."""
-    model = json.loads(MODEL_JSON.read_text(encoding="utf-8"))
-    with httpx.Client(base_url=settings.openfga_api_url, timeout=10) as http:
-        store_id = settings.openfga_store_id
-        if not store_id or http.get(f"/stores/{store_id}").status_code != 200:
-            resp = http.post("/stores", json={"name": name})
-            resp.raise_for_status()
-            store_id = resp.json()["id"]
-        resp = http.post(f"/stores/{store_id}/authorization-models", json=model)
-        resp.raise_for_status()
-        return store_id, resp.json()["authorization_model_id"]
 
 
 @app.command("init-authz")
