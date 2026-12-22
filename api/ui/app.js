@@ -179,7 +179,12 @@ const entry = (board, person, documentId) =>
 const keysOf = (board, person) => board.access.filter((a) => a.user_id === person).map((a) => a.document_id);
 
 async function readBoard() {
-  state.board = await call(ADMIN, "/demo/board");
+  const board = await call(ADMIN, "/demo/board");
+  // Rows keep the order first shown: a row must not move away while its key leaves the hook.
+  const shown = state.board?.documents.map((d) => d.id) ?? [];
+  const place = (d) => (shown.includes(d.id) ? shown.indexOf(d.id) : shown.length);
+  board.documents.sort((a, b) => place(a) - place(b));
+  state.board = board;
 }
 
 function providerLine({ provider, model }) {
