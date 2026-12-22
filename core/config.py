@@ -153,6 +153,10 @@ class Settings(BaseSettings):
 
     # --- Sources ---
     local_source_root: str = "sample_data"
+    # Demo companies, one folder each, relative to the project root. The namespace starts the name of every company
+    # database and OpenFGA store; 15 characters at most, so a store name stays within OpenFGA's limit of 64.
+    companies_dir: str = "companies"
+    companies_namespace: str = Field(default="nkrag", pattern=r"^[a-z][a-z0-9]{0,14}$")
 
     # --- Limits (THREAT_MODEL T16). Question length (2,000) and k (1-20) are fixed in api/schemas.py. ---
     max_request_body_bytes: int = Field(default=16_384, ge=1_024)
