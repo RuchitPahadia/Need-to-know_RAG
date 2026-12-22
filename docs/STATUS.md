@@ -1,7 +1,7 @@
 # Status
 
 _Last updated: 2026-12-22, after Phase 5, the last phase of `docs/plans/free-local-stack.md` (the optional Gemini judge
-lane, P3-S, is deferred and not built). Weeks 1–2 of `docs/ROADMAP.md` are done._
+lane, P3-S, is deferred and not built). Weeks 1–2 of `docs/ROADMAP.md` are done. The demo page from week 6 (below) was added afterwards._
 
 ## Demo page: the minimal web UI (2026-12-22)
 
