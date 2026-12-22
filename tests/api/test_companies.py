@@ -19,6 +19,7 @@ from api import companies as api_companies
 from api.demo import create_demo_app
 from core.company_stack import OpenCompany
 from core.config import Settings
+from core.parsing import UnsupportedDocument, parse
 from tests.company_fakes import MemoryCompanyBackend
 from tests.conftest import CANARIES, SAMPLE_ALLOWED, make_settings
 from tests.unit.test_bundled_companies import THEATRE_ACCESS, THEATRE_DIR, THEATRE_SLUG
@@ -733,3 +734,24 @@ async def test_nothing_else_runs_on_a_company_during_a_delete(demo: Demo, monkey
         release.set()
     assert (await running).status_code == 200
     assert THEATRE not in demo.backend.data
+
+
+async def test_a_document_only_the_load_cannot_parse_is_dropped_and_fails_it(
+    demo: Demo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await load(demo.client, THEATRE)
+    (demo.folder / "docs" / "pay.md").write_text("# Company Pay\nRedacted.", encoding="utf-8")
+    (demo.folder / "acl.yaml").write_text(WIDER, encoding="utf-8")
+    real = parse
+
+    def short_of_memory(data: bytes, mime: str) -> Any:
+        if b"Redacted" in data:  # pypdf's errors, MemoryError too, all end up as this
+            raise UnsupportedDocument("could not parse")
+        return real(data, mime)
+
+    monkeypatch.setattr("core.ingest.parse", short_of_memory)
+    after = await load(demo.client, THEATRE)
+    assert after["error"] is not None
+    assert "try again" in after["error"]
+    for user in ("tom", "sam", "nora"):
+        assert not await answers(demo, user, "MST-PAY-3C4D"), user

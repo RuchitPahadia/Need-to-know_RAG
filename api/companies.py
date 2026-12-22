@@ -336,6 +336,10 @@ class CompanyHost:
             await _purge(services, source.checked.unread)
             report = await services.ingest.sync(source)
             outcome = load_outcome(report)
+            # The check parsed these, so the load ran short of something. What was stored for them is now out of date.
+            if surprise := frozenset(u.path for u in outcome.unread) - source.checked.unread:
+                await _purge(services, surprise)
+                raise LoadFailed(f"{len(surprise)} of the documents could not be read while loading; try again.")
             if not outcome.ok:
                 raise LoadFailed(_why_not_loaded(report, outcome))
             entry.users = users
