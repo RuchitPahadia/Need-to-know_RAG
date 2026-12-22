@@ -1,4 +1,5 @@
-"""LLM interface (ADR-0007): a deterministic stub by default; Claude only when explicitly configured.
+"""LLM interface (ADR-0007): a deterministic stub by default; a local OpenAI-compatible server or Claude only when
+explicitly configured.
 
 The model only ever receives chunks the user is authorized to see. Whatever it returns, citations
 are rebuilt server-side from handles we issued (core/answer.py), so a hallucinated or injected
@@ -24,10 +25,22 @@ class SourceChunk:
     hit: ChunkHit
 
 
+class LLMUnavailable(Exception):
+    """The model could not produce an answer (transport error, timeout, 5xx, oversized body, queue timeout).
+
+    Messages must never contain content: no question, chunk text, response body, URL or key. Raise it with
+    `from None` outside any `except` block that holds a content-bearing exception.
+    """
+
+
 @dataclass(frozen=True)
 class DraftAnswer:
     text: str
     cited_handles: tuple[str, ...]
+    # Provider verdicts the answer path acts on (P1-B). Defaults keep two-argument construction working.
+    refused: bool = False  # the model declined: the answer path replaces the text with NO_ACCESS_MESSAGE
+    outcome: str = "ok"  # ok | refused | invalid_output | truncated
+    completion_tokens: int | None = None
 
 
 class LLM(Protocol):
@@ -65,6 +78,10 @@ you could not find it in the documents available to this employee, and do not gu
 
 MAX_TOKENS = 16_000
 TRUNCATED_TEXT = "I could not complete an answer to this question. Try a narrower question."
+# Returned when a local model's output is not the JSON we asked for (the raw output is never shown or logged).
+LLM_INVALID_TEXT = "I could not produce a reliable answer to this question. Please try again."
+# Replaces an answer that cites nothing when LLM_REQUIRE_CITATIONS=true.
+UNGROUNDED_MESSAGE = "I could not ground an answer in the documents available to you, so I am not showing one."
 REFUSAL_TEXT = "I can't help with that request."
 
 
@@ -139,4 +156,8 @@ def build_llm(settings: Settings) -> LLM:
             log.warning("claude_requested_without_key_falling_back_to_stub")
             return StubLLM()
         return ClaudeLLM(settings.anthropic_model, settings.anthropic_api_key.get_secret_value())
+    if settings.llm_provider == "openai_compat":
+        from core.llm_local import OpenAICompatLLM
+
+        return OpenAICompatLLM(settings)
     return StubLLM()
