@@ -37,9 +37,11 @@ SAMPLE_DATA = PROJECT_ROOT / "sample_data"
 
 
 @app.callback()
-def _root() -> None:
+def _root(ctx: typer.Context) -> None:
     """Need-to-Know RAG operations."""
-    configure_logging(get_settings().log_level)
+    # `demo` builds its own settings: plain ones default to prod, which rejects a configured dev key.
+    if ctx.invoked_subcommand != "demo":
+        configure_logging(get_settings().log_level)
 
 
 def run(coro: Coroutine[Any, Any, T]) -> T:
@@ -568,6 +570,7 @@ def demo(
         raise _fail(str(exc)) from None
     except ValidationError as exc:
         raise _fail("\n".join(settings_error_lines(exc))) from None
+    configure_logging(settings.log_level)
     if not settings.openfga_store_id or not settings.openfga_authorization_model_id:
         raise _fail("OPENFGA_STORE_ID and OPENFGA_AUTHORIZATION_MODEL_ID must be set (run `nkrag seed` first)")
     with socket.socket() as probe:
