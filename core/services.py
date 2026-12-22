@@ -121,9 +121,16 @@ async def open_services(settings: Settings, *, need_llm: bool = True) -> AsyncIt
         timeout_s=settings.openfga_timeout_s,
         list_max_results=settings.openfga_list_objects_max_results,
     )
+    llm: LLM | None = None
     try:
         llm = build_llm(settings) if need_llm else StubLLM()
         yield assemble(settings, store, authz, build_embedder(settings), llm)
     finally:
-        await authz.close()
-        await store.close()
+        try:
+            # The provider owns an HTTP client (openai_compat); close it so the event loop shuts down cleanly.
+            aclose = getattr(llm, "aclose", None)
+            if aclose is not None:
+                await aclose()
+        finally:
+            await authz.close()
+            await store.close()
