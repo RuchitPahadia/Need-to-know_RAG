@@ -26,6 +26,8 @@ questions:
 - The slug is the folder name in lower case with every run of other characters turned into `-`, at most 40 characters:
   `[a-z0-9]+(-[a-z0-9]+)*`. Two folders with the same slug, or an empty slug, are listed with a problem and cannot be opened.
   The bundled sample always keeps `brackenfold`, so a dropped-in folder of that name cannot stop the demo from starting.
+- `acl.yaml` must be a real file (not a link) of at most 256 KB without YAML aliases, which can make a few KB cost
+  gigabytes. A linked `company.yaml` is ignored.
 - `company.yaml` is display text only. It never affects access. A bad or oversized file (over 64 KB), a name over 80 characters, a
   label over 40, a question over `MAX_QUESTION_CHARS`, or more than 8 questions gives a warning and is ignored. Without a name the page uses the
   folder name.
@@ -112,12 +114,18 @@ Check: {"slug": "...", "name": "...", "fingerprint": "...", "can_load": true, "p
         "everyone": ["<uuid>"], "nobody": ["<uuid>"],
         "changes": null}
 changes: {"people_added": [], "people_removed": [], "documents_added": ["title"], "documents_removed": ["title"],
-          "documents_edited": ["title"], "gained": [{"user_id": "ada", "title": "..."}], "lost": []}
+          "documents_edited": ["title"], "gained": [{"user_id": "ada", "title": "..."}], "lost": [],
+          "admins_added": [], "admins_removed": [], "not_loaded": false}
 ```
 
 - `state` is `closed`, `loading` or `open`. `progress` is `{"done": 3, "total": 9}` while loading. `admin` is set when open: the first
   active admin in manifest order, whose token the page uses for the board. `error` is the last failed load in one safe sentence. `unread` lists documents that
   could not be read (`{"path", "reason"}`); the rest of the company still opens, and `reset` does not count them as a failure.
+- `documents_edited` covers a new title as well as new content. `not_loaded` is true when the fingerprint differs from
+  what was last loaded in full (a group or folder rule can change without moving anyone), and the page then offers to load.
+- A document the check cannot parse is left out of `documents`, `access` and the lists, and named in a warning. Loading
+  first removes anything stored under its path, so it is never served as what it said before.
+- An open company stops being served (it is listed as closed) once its folder is gone or its slug means another folder.
 - **What counts as loaded:** `unread` is only for a document that cannot be parsed (`UnsupportedDocument`, `DocumentTooLarge`). The sync report hides every other
   exception in `failed`, a `FolderChanged` too, so any other failure, and any `in_flight` document, makes the load or reset fail. A first load that fails
   leaves the company closed. After a hard kill a document can stay marked as loading until its lease ends, so companies use the shortest lease

@@ -3,6 +3,16 @@
 Each folder here is one company in `nkrag demo`, listed in the page's company menu. `marlow-street-theatre/` is an
 invented example you can copy.
 
+## Start the demo
+
+With Postgres and OpenFGA running (the project README says how), from the project folder:
+
+```
+uv run nkrag demo
+```
+
+It prints the address of the page. Choose a company in the menu.
+
 ## What to put where
 
 ```
@@ -32,7 +42,7 @@ documents:
   lease.pdf: { owners: ["user:lee"], title: "Shop lease" }
 ```
 
-Paths are relative to `docs/`.
+Paths are relative to `docs/`. YAML aliases (`&name`, `*name`) are not accepted, and the file can be at most 256 KB.
 
 | Rule | What it means |
 |---|---|
@@ -65,6 +75,15 @@ uv run nkrag company check corner-bakery
 
 This needs no database. It prints the problems that stop the company from opening, warnings, and who could open what. In
 `nkrag demo`, choosing a company that is not open yet shows the same check, and nothing is loaded until you say so.
+
+## After you edit a file
+
+- A company that is not open: the page reads the folder again when you come back to its window, or choose the company
+  again.
+- An open company: press **Check for changes**, read them, then **Load these changes**. Until then it serves what was
+  loaded before.
+- A file that cannot be read (a damaged PDF, text that is not UTF-8, a file over the size limit) is named in the warnings
+  and is not loaded. If it was loaded before, loading removes what was stored.
 
 ## Where your files go
 

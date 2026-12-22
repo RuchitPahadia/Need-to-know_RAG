@@ -879,6 +879,12 @@ function changeLines(changes) {
     for (const [id, titles] of byPerson) lines.push(`${nameOf(id)} ${verb} ${listOf(titles)}.`);
   }
   for (const [list, what] of [
+    [changes.admins_added, "New admins"],
+    [changes.admins_removed, "No longer admins"],
+  ]) {
+    if (list.length) lines.push(`${what}: ${listOf(list.map(nameOf))}.`);
+  }
+  for (const [list, what] of [
     [changes.documents_added, "New documents"],
     [changes.documents_removed, "Documents removed"],
     [changes.documents_edited, "Documents edited"],
@@ -932,6 +938,10 @@ function checkParts(v) {
         section("What changes", lines) ??
           el("p", { class: "part", text: "Nothing changes for any person or document." }),
       );
+      // A group or a folder rule can change without moving anyone, and still has to be loaded.
+      if (check.changes.not_loaded && !lines.length) {
+        parts.push(el("p", { class: "part", text: "The folder is not what was last loaded." }));
+      }
     }
     if (check.fingerprint) {
       const people = counted(check.people.length, "person", "people");
@@ -948,14 +958,16 @@ function checkParts(v) {
       section("Nobody can open", titles(check.nobody)),
     );
     const earlier = "Keys you took away earlier stay away.";
-    if (!reload && item.stored && !check.warnings.includes(earlier)) {
+    // Without it, a document whose only key was taken looks like a mistake in acl.yaml.
+    const taken = reload ? v.board?.revoked : item.stored;
+    if (taken && !check.warnings.includes(earlier)) {
       parts.push(el("p", { class: "part", text: earlier }));
     }
     const label = reload ? "Load these changes" : "Open this company";
     if (running(item)) {
       actions.push(el("button", { type: "button", class: "primary", text: label, disabled: "" }));
       actions.push(el("span", { id: "progress", text: progressText(item) }));
-    } else if (check.can_load && (!check.changes || lines.length || v.mustLoad || item.error)) {
+    } else if (check.can_load && (!check.changes || check.changes.not_loaded || lines.length || v.mustLoad || item.error)) {
       actions.push(el("button", { type: "button", class: "primary", text: label, click: load }));
     }
   }
@@ -1149,7 +1161,9 @@ async function follow({ started = false } = {}) {
     v.resetIncomplete = false;
     v.check = null;
     byId("report").hidden = true;
-    announce(`${v.item.name} is open.`);
+    const unread = v.item.unread.length;
+    const left = unread ? ` ${counted(unread, "document", "documents")} could not be read.` : "";
+    announce(`${v.item.name} is open.${left}`);
     showOpen();
     if (held) byId("answers-heading").focus();
     return;
