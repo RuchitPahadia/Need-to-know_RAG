@@ -206,11 +206,11 @@ uv run nkrag ask "How many days of annual leave do employees get?" --user iris
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts\dev_stack.ps1 down
 ```
 
-Every `make` target is a thin wrapper around `uv run nkrag <command>`, so `uv run nkrag eval`, `uv run pytest` and
+The `migrate`, `seed`, `eval` and test targets of `make` wrap `uv run` commands, so `uv run nkrag eval`, `uv run pytest` and
 `uv run pytest -m integration` (after exporting the output of `dev_stack.ps1 env`) replace `make eval`, `make test` and
 `make test-integration`.
 
-To repeat the model measurement, set `LLM_PROVIDER=openai_compat` with Ollama running and run
+To repeat the model measurement, start the services and Ollama, set `LLM_PROVIDER=openai_compat` and run
 `uv run nkrag eval --llm-pass`.
 
 ## Stack
