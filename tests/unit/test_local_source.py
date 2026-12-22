@@ -3,13 +3,16 @@
 from __future__ import annotations
 
 import os
+import stat
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
 
 from core.parsing import DocumentTooLarge
 from core.sources.base import AclValidationError, SourceEntry, SourceUnavailable
-from core.sources.local import LocalFolderSource, folder_object
+from core.sources.local import LocalFolderSource, _is_junction, folder_object
 from core.types import AclSpec, SourceDocumentRef
 
 SAMPLE = Path(__file__).resolve().parents[2] / "sample_data"
@@ -135,6 +138,60 @@ def test_symlinks_are_skipped(tmp_path: Path) -> None:
     snap = src.snapshot()
     assert "link.md" not in snap.entries
     assert any("link.md" in w for w in snap.warnings)
+
+
+class _FakeStat:
+    def __init__(self, attrs: int | None) -> None:
+        if attrs is not None:
+            self.st_file_attributes = attrs
+
+
+def test_is_junction_falls_back_when_os_path_lacks_isjunction(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Python 3.11 has no os.path.isjunction: use the reparse-point attribute instead of raising AttributeError."""
+    monkeypatch.delattr(os.path, "isjunction", raising=False)
+    monkeypatch.setattr(os, "lstat", lambda _p: _FakeStat(stat.FILE_ATTRIBUTE_REPARSE_POINT | 0x10))
+    assert _is_junction("whatever") is True
+    monkeypatch.setattr(os, "lstat", lambda _p: _FakeStat(0x10))  # a plain directory
+    assert _is_junction("whatever") is False
+    monkeypatch.setattr(os, "lstat", lambda _p: _FakeStat(None))  # POSIX: no st_file_attributes, no-op
+    assert _is_junction("whatever") is False
+
+    def boom(_p: str) -> _FakeStat:
+        raise FileNotFoundError
+
+    monkeypatch.setattr(os, "lstat", boom)
+    assert _is_junction("whatever") is False
+
+
+def test_is_junction_prefers_os_path_isjunction_when_present(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(os.path, "isjunction", lambda _p: True, raising=False)
+    assert _is_junction("whatever") is True
+
+
+def test_listing_works_without_os_path_isjunction(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    src = _write(tmp_path, "users: [a]\n", {"sub/b.md": "# B\n\nhi"})
+    monkeypatch.delattr(os.path, "isjunction", raising=False)
+    assert "sub/b.md" in src.snapshot().entries
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="NTFS junctions are Windows-only")
+@pytest.mark.parametrize("hide_isjunction", [False, True])
+def test_junctioned_directories_are_skipped(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, hide_isjunction: bool
+) -> None:
+    src = _write(tmp_path, "users: [a]\n")
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "secret.md").write_text("secret", encoding="utf-8")
+    link = tmp_path / "docs" / "jn"
+    made = subprocess.run(["cmd", "/c", "mklink", "/J", str(link), str(outside)], capture_output=True, check=False)  # noqa: S603, S607
+    if made.returncode != 0:
+        pytest.skip("cannot create a junction here")
+    if hide_isjunction:
+        monkeypatch.delattr(os.path, "isjunction", raising=False)
+    snap = src.snapshot()
+    assert "jn/secret.md" not in snap.entries
+    assert any("jn" in w for w in snap.warnings)
 
 
 def test_oversized_documents_are_refused(tmp_path: Path) -> None:

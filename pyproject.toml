@@ -102,12 +102,6 @@ exclude = ["^reference/", "^migrations/"]
 module = ["core.*"]
 strict = true
 
-# TODO(finding from P0-C): core/sources/local.py calls os.path.isjunction, which exists only on Python 3.12+; it raises
-# AttributeError on 3.11 (requires-python >= 3.11). Owned by a fix lane. Remove this override once that call is guarded.
-[[tool.mypy.overrides]]
-module = ["core.sources.local"]
-disable_error_code = ["attr-defined"]
-
 [[tool.mypy.overrides]]
 module = ["tests.*"]
 disallow_untyped_defs = false
