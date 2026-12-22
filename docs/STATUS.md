@@ -1,6 +1,6 @@
 # Status
 
-_Last updated: 2026-12-22, after Phase 5, the last phase of `docs/plans/free-local-stack.md` (the optional Gemini judge
+_Last updated: 2026-12-23. Before that, Phase 5, the last phase of `docs/plans/free-local-stack.md` (the optional Gemini judge
 lane, P3-S, is deferred and not built). Weeks 1–2 of `docs/ROADMAP.md` are done. The demo page from week 6 (below) was added afterwards._
 
 ## Demo page: several companies, one folder each (2026-12-23)
@@ -31,7 +31,7 @@ users, a board of who can open what, revoke, group removal and reset. `nkrag ser
 - **Not checked:** the page with the local model; any browser other than Chrome; a screen reader.
 - **Known limits:** stub passages arrive with whitespace collapsed, so a section heading runs into its first sentence. If
   a reset fails part way and the page is then reloaded, **Put all keys back** can be disabled while keys are still missing;
-  `nkrag seed` restores them.
+  **Check for changes** and then **Load these changes** restores them.
 
 ## Phase 5: small fixes, docs sweep, ablations, final (2026-12-22)
 
