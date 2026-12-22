@@ -9,6 +9,7 @@ import httpx
 import pytest
 
 from core import services as services_mod
+from core.embedding import HashEmbedder
 from core.llm_local import OpenAICompatLLM
 from core.services import open_services
 from tests.conftest import make_settings
@@ -119,3 +120,23 @@ async def test_real_provider_client_is_closed(monkeypatch: pytest.MonkeyPatch) -
         await services.llm.check()  # type: ignore[attr-defined]
         assert llm._client is not None
     assert llm._client is None
+
+
+async def test_a_shared_llm_and_embedder_are_used_and_left_open(monkeypatch: pytest.MonkeyPatch) -> None:
+    llm, embedder = ClosableLLM(), HashEmbedder()
+    opened: dict[str, object] = {}
+    store = FakeStore()
+
+    async def fake_open(*args: object, **kwargs: object) -> FakeStore:
+        opened.update(kwargs)
+        return store
+
+    monkeypatch.setattr("core.store_pg.PgStore.open", fake_open)
+    monkeypatch.setattr(services_mod, "build_llm", lambda settings: pytest.fail("built a second model client"))
+    monkeypatch.setattr(services_mod, "build_embedder", lambda settings: pytest.fail("loaded a second embedder"))
+    async with open_services(_settings(), embedder=embedder, llm=llm, pool_max_size=6) as services:
+        assert services.llm is llm
+        assert services.embedder is embedder
+    assert llm.closed == 0
+    assert store.closed
+    assert opened["max_size"] == 6
