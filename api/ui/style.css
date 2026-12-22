@@ -25,7 +25,7 @@
 body {
   margin: 0 auto;
   max-width: 1344px;
-  padding: var(--s5) var(--s6) var(--s7);
+  padding: var(--s3) var(--s6) var(--s7);
   background: var(--wall);
   color: var(--ink);
   font: 16px/1.5 var(--ui);
@@ -69,9 +69,9 @@ button:disabled { border-color: var(--edge); background: transparent; color: var
 
 /* Question */
 
-.masthead { margin-bottom: var(--s5); }
+.masthead { margin-bottom: var(--s3); }
 .lede { margin-top: var(--s1); font-size: 19px; }
-#ask-form { max-width: 760px; margin-top: var(--s4); }
+#ask-form { max-width: 760px; margin-top: var(--s2); }
 #ask-form label { display: block; margin-bottom: var(--s1); font-size: 14px; color: var(--quiet); }
 .ask-line { display: flex; flex-wrap: wrap; gap: var(--s2); }
 #question {
@@ -83,10 +83,13 @@ button:disabled { border-color: var(--edge); background: transparent; color: var
   border-radius: 3px;
   background: var(--paper);
   color: var(--ink);
-  font: 19px var(--ui);
+  font: 19px/1.5 var(--ui);
+  resize: none;
+  field-sizing: content;
 }
 #ask { min-height: 48px; }
-.presets { display: flex; flex-wrap: wrap; gap: var(--s2); margin: var(--s2) 0; }
+.under { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s1) var(--s5); margin-top: var(--s2); }
+.presets { display: flex; flex-wrap: wrap; gap: var(--s2); }
 .presets button { font-size: 14px; border-color: var(--edge); background: transparent; }
 .notice {
   max-width: 760px;
@@ -112,6 +115,11 @@ button:disabled { border-color: var(--edge); background: transparent; color: var
     padding: var(--s1) var(--s1) var(--s4);
     margin: calc(-1 * var(--s1));
   }
+}
+@media (min-width: 1080px) and (max-width: 1239px) {
+  /* The narrowest two columns: the answers need the width to keep the third person on the first screen. */
+  body { padding-inline: var(--s5); }
+  .layout { grid-template-columns: 460px minmax(0, 1fr); gap: var(--s5); }
 }
 @media (min-width: 1240px) {
   .layout { grid-template-columns: 560px minmax(0, 1fr); gap: var(--s7); }
@@ -199,15 +207,15 @@ button.slot[aria-expanded="true"] { border-color: var(--action); box-shadow: 0 0
 
 /* Answers */
 
-.answers-column > h2 + p { margin-top: var(--s1); }
-.answers { margin-top: var(--s3); border-top: 2px solid var(--ink); background: var(--paper); }
+.answers-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 var(--s4); }
+.answers { margin-top: var(--s2); border-top: 2px solid var(--ink); background: var(--paper); }
 .answers:empty { display: none; }
 .person-row {
   display: grid;
   grid-template-columns: 112px minmax(0, 1fr);
   gap: var(--s4);
   align-items: baseline;
-  padding: var(--s4);
+  padding: var(--s3) var(--s4) var(--s1);
 }
 .person-row + .person-row { border-top: 1px solid var(--rule); }
 .who p { line-height: 1.35; }
@@ -215,13 +223,17 @@ button.slot[aria-expanded="true"] { border-color: var(--action); box-shadow: 0 0
 .said > * + * { margin-top: var(--s2); }
 .quoted { font-family: var(--quoted); white-space: pre-line; overflow-wrap: break-word; }
 .basis { font-size: 14px; }
+.basis q:has(+ .intro) { margin-right: var(--s4); }
+.intro { display: inline-block; color: var(--quiet); }
 .basis q { font-family: var(--quoted); quotes: none; }
 .flag { padding-left: var(--s3); border-left: 4px solid var(--warning); color: var(--warning); font-size: 14px; }
 .problem { color: var(--warning); }
 .said .more { padding: var(--s2) 0; border: 0; background: none; font-size: 14px; text-decoration: underline; }
 .said .more:hover { background: none; text-decoration-thickness: 2px; }
-.said > .more { margin-top: 0; }
+.controls { display: flex; flex-wrap: wrap; align-items: center; gap: 0 var(--s5); }
+.said > .controls { margin-top: 0; }
 details { font-size: 14px; }
+details[open] { flex: 1 1 100%; min-width: 0; }
 summary { min-height: 40px; padding: var(--s2) 0; color: var(--action); cursor: pointer; }
 pre {
   max-height: 320px;
@@ -234,14 +246,17 @@ pre {
   overflow-wrap: anywhere;
 }
 
+@media (min-width: 1080px) and (max-width: 1239px) {
+  .person-row { grid-template-columns: 76px minmax(0, 1fr); gap: var(--s3); padding-inline: var(--s3); }
+}
+
 /* Narrow screens */
 
 @media (max-width: 559px) {
   body { padding: var(--s4) var(--s2) var(--s6); }
   h1 { font-size: 23px; }
   .lede { font-size: 16px; }
-  .masthead, .cabinet-column > h2, .cabinet-column > p,
-  .answers-column > h2, .answers-column > p { padding: 0 var(--s1); }
+  .masthead, .cabinet-column > h2, .cabinet-column > p, .answers-head { padding: 0 var(--s1); }
   #question { font-size: 16px; }
   #ask { flex: 1 1 100%; }
   .cabinet { padding: 0 0 var(--s1); border-width: 4px; }

@@ -3,7 +3,7 @@
 // Text from the server only ever reaches the page through textContent.
 
 const ADMIN = "sam";
-const CUT_AT = 320;
+const CUT_AT = 150; // short enough that the third person's source shows without scrolling
 const STUB_HEADER = /^Relevant passages from documents you can access:\s*/;
 const SVG_NS = "http://www.w3.org/2000/svg";
 
@@ -15,6 +15,7 @@ const state = {
   controller: null,
   answers: new Map(), // person id -> {status, data, problem, before, expanded}
   busy: false,
+  resetIncomplete: false, // a reset failed part way: it must stay possible to run it again
   selected: null, // {person, document}
   lost: new Set(), // "person document" keys that just left their hooks
   layout: "",
@@ -247,6 +248,8 @@ function renderCabinet() {
     empty.hidden = held.has(id);
     button.disabled = state.busy;
     button.classList.toggle("turned", used.has(id));
+    if (used.has(id)) button.setAttribute("aria-describedby", "used");
+    else button.removeAttribute("aria-describedby");
     button.setAttribute("aria-expanded", String(id === selected));
     empty.classList.toggle("leaving", state.lost.has(id));
   }
@@ -329,7 +332,7 @@ function setBusy(busy) {
   for (const button of document.querySelectorAll(".presets button, .actions button")) {
     button.disabled = busy || !state.board;
   }
-  byId("reset").disabled = busy || !state.board || state.board.revoked === 0;
+  byId("reset").disabled = busy || !state.board || (state.board.revoked === 0 && !state.resetIncomplete);
   renderCabinet();
 }
 
@@ -341,7 +344,7 @@ function stopRound() {
 const citedTitles = (answer) => [...new Set(answer?.data?.citations.map((c) => c.title) ?? [])];
 
 // Runs one change, re-reads the board whatever happened, then asks again where it matters.
-async function change(request, describe) {
+async function change(request, describe, person) {
   if (state.busy) return;
   stopRound();
   state.lost.clear();
@@ -367,8 +370,11 @@ async function change(request, describe) {
     renderAnswers();
     renderCabinet();
     renderPanel();
-    report("The cabinet could not be read again. Reload this page.");
-    showNotice(explain(failure ?? error));
+    // Reloading does not help while the server is down, and its sentence already says what to do.
+    const stopped = error instanceof TypeError;
+    const why = explain(stopped ? error : (failure ?? error));
+    report("The cabinet could not be read again.", stopped ? why : "Reload this page.");
+    showNotice(why);
     return;
   }
   const changed = [];
@@ -382,15 +388,21 @@ async function change(request, describe) {
   }
   const again = new Set([...changed.map((c) => c.id), ...unfinished]);
   const sentences = describe(changed, again);
-  const before = new Map([...again].map((id) => [id, citedTitles(state.answers.get(id))]));
+  for (const [id, answer] of state.answers) {
+    // "Before" and "Now" belong to the last action only.
+    if (again.has(id) || !answer.before) continue;
+    delete answer.before;
+    renderAnswer(id);
+  }
   for (const id of again) {
     const had = state.answers.get(id);
-    const titles = before.get(id);
-    state.answers.set(id, { status: "waiting", before: titles.length ? titles : had?.before });
+    // An interrupted round has no new answer yet, so the earlier one still stands.
+    const before = had?.status === "done" ? citedTitles(had) : had?.before;
+    state.answers.set(id, { status: "waiting", before });
   }
   setBusy(false);
   renderPanel();
-  // Only the rows asked again are redrawn: the others keep whatever the presenter opened.
+  // The other rows keep whatever the presenter opened.
   for (const id of again) renderAnswer(id);
   const said = (failure ? [explain(failure), ...sentences] : sentences).filter(Boolean);
   report(...said);
@@ -400,32 +412,67 @@ async function change(request, describe) {
   // One announcement for the whole action: a per-answer one would replace the lost keys at once.
   if (!(await ask(ids, { quiet: true }))) return;
   announce([...said, ...ids.map((id) => outcome(id, state.answers.get(id)))].join(" "));
+  if (person) showAnswer(person);
+}
+
+const answerRow = (id) => document.querySelector(`#answers [data-person="${CSS.escape(id)}"]`);
+
+// Beside the cabinet the row is scrolled into view. Stacked, that would hide the report, so it offers a button.
+function showAnswer(id) {
+  const row = answerRow(id);
+  if (!row) return;
+  if (window.matchMedia("(min-width: 1080px)").matches) {
+    row.scrollIntoView({ block: "nearest" });
+    return;
+  }
+  const show = () => {
+    row.focus({ preventScroll: true });
+    row.scrollIntoView({ block: "start" });
+  };
+  const button = el("button", { type: "button", text: `Show ${nameOf(id)}'s answer`, click: show });
+  byId("report").append(el("div", { class: "actions" }, button));
 }
 
 function takeAway(person, documentId, path, body) {
   const name = nameOf(person);
+  const old = state.board;
   change(
     () => call(ADMIN, path, { body }),
     (changed, again) => {
       again.add(person);
       const lost = changed.find((c) => c.id === person)?.lost ?? [];
       const count = lost.length === 1 ? "1 key" : `${lost.length} keys`;
-      const still = entry(state.board, person, documentId);
+      // The clicked document, then any other one that lost a route and stayed: both boards say which.
+      const narrowed = keysOf(state.board, person).filter((doc) => {
+        const now = entry(state.board, person, doc).via;
+        return entry(old, person, doc)?.via.some((route) => !now.includes(route));
+      });
+      const stayed = [...new Set([documentId, ...narrowed])].filter((doc) => entry(state.board, person, doc));
       return [
         lost.length ? `${name} lost ${count}: ${listOf(lost.map(titleOf))}.` : `${name} lost no keys.`,
-        still && `${name} can still open ${titleOf(documentId)} through ${listOf(still.via.map((v) => ROUTES[v]))}.`,
+        ...stayed.map((doc) => {
+          const routes = entry(state.board, person, doc).via.map((v) => ROUTES[v]);
+          return `${name} can still open ${titleOf(doc)} through ${listOf(routes)}.`;
+        }),
       ];
     },
+    person,
   );
 }
 
 function reset() {
   state.selected = null;
   change(
-    () => call(ADMIN, "/demo/reset", { method: "POST" }),
+    async () => {
+      state.resetIncomplete = true;
+      await call(ADMIN, "/demo/reset", { method: "POST" });
+      state.resetIncomplete = false;
+    },
     (changed) => {
       const regained = changed.filter((c) => c.gained.length).map((c) => nameOf(c.id));
-      if (state.board.revoked) return ["Some keys are still taken away."];
+      if (state.resetIncomplete || state.board.revoked) {
+        return ["Not all keys are back. Choose Put all keys back to try again."];
+      }
       return ["All keys are back.", regained.length ? `Keys returned to ${listOf(regained)}.` : ""];
     },
   );
@@ -506,10 +553,21 @@ function answerParts(id, answer) {
   const stub = state.board.provider === "stub";
   const titles = citedTitles(answer);
   const full = stub ? tidy(decode(data.answer), data.citations) : decode(data.answer);
-  if (stub && titles.length) parts.push(el("p", { class: "small", text: `Closest passage ${name} can open` }));
-  const text = el("p", { class: "quoted", text: answer.expanded ? full : shorten(full) });
+  // The source comes first: it is what differs between people, and it has to show without scrolling.
+  if (titles.length) {
+    const label = earlier ? "Now, based on " : "Based on ";
+    const intro = stub && el("span", { class: "intro", text: `Closest passage ${name} can open` });
+    parts.push(el("p", { class: "basis" }, label, el("q", { text: listOf(titles) }), intro));
+  } else if (earlier) {
+    parts.push(el("p", { class: "basis", text: "Now, based on no document" }));
+  }
+  // Planted orders can fill the first lines and push the real sentence past the cut, so such a passage is shown whole.
+  const cut = full.length > CUT_AT && !data.citations.some((c) => c.injection_flag);
+  const preview = () => (cut && !answer.expanded ? shorten(full) : full);
+  const text = el("p", { class: "quoted", text: preview() });
   parts.push(text);
-  if (full.length > CUT_AT) {
+  const controls = [];
+  if (cut) {
     const more = el("button", {
       type: "button",
       class: "more",
@@ -517,18 +575,12 @@ function answerParts(id, answer) {
       "aria-expanded": String(Boolean(answer.expanded)),
       click: () => {
         answer.expanded = !answer.expanded;
-        text.textContent = answer.expanded ? full : shorten(full);
+        text.textContent = preview();
         more.textContent = answer.expanded ? "Show less" : "Show all";
         more.setAttribute("aria-expanded", String(answer.expanded));
       },
     });
-    parts.push(more);
-  }
-  if (titles.length) {
-    const label = earlier ? "Now, based on " : "Based on ";
-    parts.push(el("p", { class: "basis" }, label, el("q", { text: listOf(titles) })));
-  } else if (earlier) {
-    parts.push(el("p", { class: "basis", text: "Now, based on no document" }));
+    controls.push(more);
   }
   const flagged = new Set(data.citations.filter((c) => c.injection_flag).map((c) => c.title));
   for (const title of flagged) {
@@ -536,7 +588,7 @@ function answerParts(id, answer) {
     const warning = "This document contains text that tries to give the assistant orders.";
     parts.push(el("p", { class: "flag", text: `${warning}${which}` }));
   }
-  parts.push(
+  controls.push(
     el(
       "details",
       {},
@@ -544,6 +596,7 @@ function answerParts(id, answer) {
       el("pre", { tabindex: "0", text: JSON.stringify(data, null, 2) }),
     ),
   );
+  parts.push(el("div", { class: "controls" }, ...controls));
   return parts;
 }
 
@@ -552,10 +605,13 @@ function groupLine({ groups, admin }) {
 }
 
 function renderAnswer(id) {
-  const row = document.querySelector(`#answers [data-person="${CSS.escape(id)}"]`);
+  const row = answerRow(id);
   if (!row) return;
+  const open = row.querySelector("details")?.open;
   row.querySelector(".groups").textContent = groupLine(state.board.people.find((p) => p.id === id));
   row.querySelector(".said").replaceChildren(...answerParts(id, state.answers.get(id)));
+  const details = row.querySelector("details");
+  if (details && open) details.open = true;
 }
 
 function renderAnswers() {
@@ -564,7 +620,7 @@ function renderAnswers() {
     .map((person) =>
       el(
         "li",
-        { class: "person-row", "data-person": person.id },
+        { class: "person-row", "data-person": person.id, tabindex: "-1" },
         el(
           "div",
           { class: "who" },
@@ -585,6 +641,12 @@ async function start() {
     event.preventDefault();
     askEveryone(input.value);
   });
+  input.addEventListener("keydown", (event) => {
+    // The box is a textarea so a long question wraps; Enter still asks.
+    if (event.key !== "Enter" || event.shiftKey || event.isComposing) return;
+    event.preventDefault();
+    byId("ask-form").requestSubmit();
+  });
   for (const button of document.querySelectorAll(".presets button")) {
     button.addEventListener("click", () => {
       input.value = button.dataset.question;
@@ -602,6 +664,7 @@ async function start() {
     return;
   }
   byId("provider").textContent = providerLine(state.board);
+  byId("provider-note").hidden = state.board.provider !== "stub";
   setBusy(false);
   askEveryone(input.value);
 }
