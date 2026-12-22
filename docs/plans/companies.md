@@ -131,9 +131,9 @@ changes: {"people_added": [], "people_removed": [], "documents_added": ["title"]
   exception in `failed`, a `FolderChanged` too, so any other failure, and any `in_flight` document, makes the load or reset fail. A first load that fails
   leaves the company closed. After a hard kill a document can stay marked as loading until its lease ends, so companies use the shortest lease
   (60 s) and the message says to try again in a minute.
-- `progress` counts different paths, because a new document is fetched twice. When the demo stops, a running load is cancelled and awaited.
+- `progress` counts different paths, because a new document is fetched twice, and only those the check could parse. When the demo stops, a running load is cancelled and awaited.
 - `stored` without `folder` is a company whose folder is gone: it can only be deleted.
-- Errors: unknown slug 404; not open under `/c/` 404; load with problems 422; load while loading, or with another fingerprint, 409; delete
+- Errors: a companies folder that exists but cannot be listed 500, and no company is retired for it; unknown slug 404; not open under `/c/` 404; load with problems 422; load while loading, or with another fingerprint, 409; delete
   while loading 409. `detail` is one sentence the page can show.
 - Loading an open company applies the folder's changes and it stays open meanwhile; the sync keeps it at most as open as the source. The sync gives group members
   their grants before it reads any file, so every stored document whose content or title is not the checked one is removed
