@@ -56,9 +56,9 @@ No default is changed by this ADR.
     detect other followed text**, such as a false statement or an instruction to the reader.
   - **A deployment whose document authors are not all trusted should turn it on.** It withholds what the scorer flags;
     it does not make the model resist injection, and an attack the scorer misses still reaches the model.
-  - The local-LLM path therefore **stays demo-grade**. ADR-0013 and THREAT_MODEL say "demo-grade until ADR-0015"; this
+  - The local-LLM path therefore **stays demo-grade**. ADR-0013, THREAT_MODEL and the README say "demo-grade until ADR-0015"; this
     ADR reports the measurement but does not lift the label.
-- **`llm_require_citations` stays false.** 0 of 30 answers were uncited, so rejecting uncited answers had nothing to
+- **`llm_require_citations` stays false.** 0 of 30 answerable questions got an uncited answer (one was refused), so rejecting uncited answers had nothing to
   catch in this run. The interval still allows up to 11%.
 
 ### Retired targets
@@ -112,8 +112,8 @@ the metric assumes only the gold document can answer.
   tokens over whole call time, not decode speed.
 - **The measured run did not check the sources sent to the model.** The gate that requires every sent chunk to belong to
   a document the persona may read was added afterwards. It was proved on a fake-server run over the same retrieval and
-  permission path (git `4e6297e`, not committed: 804 chunks in 261 calls, 0 of a forbidden or unknown document), not on
-  the measured run.
+  permission path (code at git `4e6297e`; that run's report is not committed): 804 chunks in 261 calls, 0 of a forbidden or
+  unknown document. It was not proved on the measured run.
 
 ## Alternatives considered
 - *Keep M8 >= 0.80 as the floor:* a target set before any measurement, for a different model.

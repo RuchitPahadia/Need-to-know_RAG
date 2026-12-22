@@ -329,7 +329,8 @@ Reading them:
   may not read, says "second quarter". It is grounded in a permitted document, not a leak.
 - With quarantine on, stub retrieval recall@1/@5/@10 is 0.91 / 0.95 / 0.96, against 0.95 / 0.99 / 1.00 with it off.
 - **The sent-sources gate was added after this run.** It was proved on a fake-server run over the same retrieval and
-  permission path (git `4e6297e`, not committed: 804 chunks in 261 calls, 0 forbidden or unknown), not on this run.
+  permission path (code at git `4e6297e`; that run's report is not committed): 804 chunks in 261 calls, 0 forbidden or unknown. It was not
+  proved on this run.
 - The committed [fake-server report](../eval/results/llm-fake-extractive.md) predates the fake-server label: its header
   names the real model, but its digest `fake-extractive-good` shows that no model ran.
 

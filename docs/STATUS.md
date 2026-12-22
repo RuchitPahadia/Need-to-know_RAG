@@ -21,6 +21,7 @@ API was called, no key is set, nothing was pushed.
   quarantine stays off (a trade-off; turn it on where authors are not trusted), required citations stay off, the
   Claude-era targets are retired, floors are proposed only. The local-LLM path stays demo-grade.
 - **Test counts (measured in the P3-I worktree on top of `e531a06`).** `uv run pytest`: **1026 passed, 14 deselected**.
+- **Not built yet:** P3-S, the guarded Gemini judge (stretch lane).
 - **Owner actions outstanding:** review ADR-0015 and the floors; read the M14a answers once; write
   `eval/labelled/answers.jsonl` (format in `eval/labelled.py`).
 
@@ -337,7 +338,8 @@ answer step. Safe defaults were taken: **no push** (the `gh` CLI is not installe
   results.
 - Roadmap week 3: Google Drive connector (`GoogleDriveSource`, Changes API, OAuth + token encryption per REUSE.md).
 - Owner review of ADR-0015, the M14a human read and the labelled set (Phase 3 entry above). Remaining plan phases:
-  4 (optional injection detector) and 5 (docs sweep, ablations).
+  P3-S (the guarded Gemini judge, stretch), 4 (optional injection detector) and 5 (docs sweep,
+  ablations).
 - Week 5: benchmark off-the-shelf injection classifiers before fine-tuning (FUTURE #9). Week 6: minimal web UI.
 - Owner decisions open: install Docker (to verify `make up`, compose and CI; Lane A), install `gh` and confirm the
   private-repo push, supply `eval/labelled/answers.jsonl`, and later decide whether to remove `ClaudeLLM`. Drive auth is
