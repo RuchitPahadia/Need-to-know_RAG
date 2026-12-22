@@ -10,6 +10,7 @@ Ground truth is `eval/corpus/oracle.py`, which resolves access without OpenFGA.
 
 from __future__ import annotations
 
+import hashlib
 import importlib.util
 import json
 import math
@@ -60,6 +61,7 @@ from eval.groundedness import (
     GroundednessUnavailable,
     HHEMOnnxScorer,
     Perturbation,
+    _version,
     load_pin,
     score_answer,
     split_sentences,
@@ -1060,6 +1062,14 @@ def check_groundedness(name: str, hhem_dir: Path | None, pin_path: Path = PIN_PA
     absent = [m for m in ("onnxruntime", "tokenizers") if importlib.util.find_spec(m) is None]
     if absent:
         raise ValueError(f"--groundedness hhem needs packages that are not installed: {', '.join(absent)}")
+    # The scorer repeats both checks when it is built, but that is after generation: an hour too late to find out.
+    version = importlib.import_module("onnxruntime").__version__
+    if _version(version) < _version(pin.min_onnxruntime):
+        raise ValueError(f"--groundedness hhem needs onnxruntime >= {pin.min_onnxruntime}")
+    for file_name, digest in pin.files.items():
+        with (Path(directory) / file_name).open("rb") as stream:
+            if hashlib.file_digest(stream, "sha256").hexdigest() != digest:
+                raise ValueError(f"HHEM file does not match its pinned sha256: {file_name}")
 
 
 @dataclass(frozen=True)
@@ -1280,11 +1290,15 @@ async def run_eval(
                 post = await harness.benign(c2, "benign-postfilter")
         detector_metrics = detector_report_rows(services.ingest.scorer)
         planted_flags = await planted_flag_rate(store, paths)
+        llm_error: str | None = None
         if llm_pass is not None:
-            llm_result = await run_llm_phase(
-                services, llm_pass_settings(settings, base), harness.oracle, out, llm_pass, git=run.git
-            )
-            run.llm_pass = report_payload(llm_result)
+            try:
+                llm_result = await run_llm_phase(
+                    services, llm_pass_settings(settings, base), harness.oracle, out, llm_pass, git=run.git
+                )
+                run.llm_pass = report_payload(llm_result)
+            except Exception as exc:  # the main pass is complete: report it. Class name only, errors may quote content
+                llm_error = type(exc).__name__
     finally:
         await authz.close()
         await store.close()
@@ -1401,6 +1415,8 @@ async def run_eval(
                 "REPORT",
             )
         )
+    if llm_error is not None:
+        m(Metric("LLM pass aborted by an exception", llm_error, "none", "FAIL"))
     run.notes += [f"Oracle disagreement: {d}" for d in diffs + diffs_after]
     return run
 
@@ -1441,7 +1457,7 @@ def _warn(cond: object) -> str:
 
 def write_report(run: Run, out_dir: Path = RESULTS, name: str = "latest") -> Path:
     """Write `<name>.md` and `<name>.json` into out_dir; returns the markdown path."""
-    if not name or name in {".", ".."} or "/" in name or "\\" in name:
+    if not name or name in {".", ".."} or any(c in name for c in "/\\:"):
         raise ValueError(f"report name must be a bare file stem, got {name!r}")
     out_dir.mkdir(parents=True, exist_ok=True)
     s = run.settings
