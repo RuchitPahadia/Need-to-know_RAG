@@ -22,7 +22,8 @@ API was called, no key is set, nothing was pushed.
   outstanding): keep 4 sources and a 4096-token context. No default changed.
 - **Test counts (measured in the P5-I worktree on top of `aceb66e`).** `uv run pytest`: **1108 passed, 1 skipped, 14
   deselected** (the skip is the real-model scorer test, `INJECTION_ONNX_PATH` not set). Integration tests and the live
-  model were not run in this lane.
+  model were not run in this lane. Afterwards, on the same Python code, `uv run pytest -m integration` against the Windows
+  dev stack: **13 passed**.
 - **Deferred and open:** P3-S, the Gemini judge, is deferred at the user's request and not built.
 
 ### Left for the owner
@@ -34,6 +35,8 @@ API was called, no key is set, nothing was pushed.
 4. Check the hard-coded sha256 values in `scripts/dev_stack.ps1` (OpenFGA, `fga`, the pgserver wheel).
 5. Decide on the deferred Gemini judge (optional).
 6. First push and CI run (no git remote is configured; the CI workflow has never run).
+7. If you use the local model daily, watch for 503s: with `LLAMA_ARG_FIT_TARGET=150` the server ran out of GPU memory twice in
+   the ablation. The `q8_0` alternative in [WINDOWS.md](WINDOWS.md) leaves more headroom but was not tried in a long run.
 
 ## Phase 4: optional ONNX injection detector (2026-12-22)
 
