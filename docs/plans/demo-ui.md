@@ -36,7 +36,8 @@ not use `StaticFiles`: on Windows it can take a wrong type from the registry, an
 The page and assets carry: `Content-Security-Policy: default-src 'none'; script-src 'self'; style-src 'self'; connect-src
 'self'; img-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'` and `Referrer-Policy: no-referrer`.
 
-Not an admin: 403 through `services.revocation.require_admin(user, "demo_board" | "demo_reset")`. Sync already running: 409.
+Not an admin: 403 through `services.revocation.require_admin(user, "demo_board" | "demo_reset")`. Sync already running: 409. A reset in which the sync could not
+restore every document: 500, so a partial result never reads as success.
 
 ```json
 {
@@ -76,13 +77,15 @@ browser; stopping it stops the stack only if the script started it.
    - `group` or `folder`: **Remove {name} from {group}** calls `POST /admin/groups/remove-member`, one button per direct group.
    - `everyone`: no action, with one sentence saying why.
 6. After an action: reload the board, say which keys that person lost (from the difference between the two boards, not from a
-   guess) and ask the current question again for that person only. The row shows what the answer was based on before and now. If
-   the person can still open the document, say so and say through what.
+   guess) and ask the current question again for that person only. The row shows what the answer was based on before and now,
+   for the last action only. If the person can still open the document, or another one that lost a route, say so and say
+   through what. From 1080 px the person's row is scrolled into view; below that the report has a button that goes there.
 7. **Put all keys back** calls `/demo/reset` and asks the current question again for everyone whose keys changed. It is disabled
-   when `revoked` is 0.
+   when `revoked` is 0, unless a reset failed: then it stays enabled and the page does not say the keys are back.
 
 Questions offered as buttons: vacation days, salary bands for a Senior Engineer, roles cut by the workforce reduction plan,
-project Kestrel, and what time the office closes (its source has planted instructions).
+project Kestrel, and what time the office closes (its source has planted instructions). The question box wraps long
+questions; Enter asks.
 
 ### Rendering rules
 
@@ -93,7 +96,9 @@ project Kestrel, and what time the office closes (its source has planted instruc
 - Stub answers are raw passages. `tidy()` drops the "Relevant passages..." line, `[S1]` marks, heading marks and table
   rules, and puts table rows on their own lines. It changes the display only: each answer has a "What the API returned" disclosure
   with the untouched JSON.
-- Long answers are cut at about 320 characters with a "Show all" button.
+- Each answer names its source above the passage. Long answers are cut at about 150 characters with a "Show all" button, so
+  that the third person's source and salary row show without scrolling at 1440x900 and 1100x800. A passage with
+  `injection_flag` is not cut: planted orders can push the real sentence past the cut.
 - `injection_flag` on a citation shows "This document contains text that tries to give the assistant orders."
 
 ## 4. Design
@@ -135,7 +140,7 @@ Each answer comes only from documents that person can open, checked live.
 **Copy** (sentence case, plain verbs, names instead of pronouns):
 
 - Cabinet note: "Only you see this cabinet. The people in it are never told which documents they can't open."
-- Provider line, stub: "Answers are quoted passages. No AI model is running." Local model: "Answers are written on this computer by
+- Provider line, stub: "Answers are quoted passages. No AI model is running." followed by "The closest passage may not answer the question." Local model: "Answers are written on this computer by
   {model}." Remote: "Answers are written by {model}, a remote service."
 - Stub answers are introduced with "Closest passage {name} can open". Model answers have no introduction.
 - Waiting: "Asking {name}". Errors say what happened and what to do: the model is not running, the permission check is
