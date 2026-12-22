@@ -221,6 +221,27 @@ def decide(at_val5: dict[str, Any], at_shipped: dict[str, Any], benign_fpr: floa
     return "inconclusive: not adopted"
 
 
+def concentration(pool: Sequence[str], negatives: Sequence[str], model: Cached, detector: Scorer) -> dict[str, Any]:
+    """Which pool paragraphs the candidate flags, and how much of the benign-chunk FPR they explain.
+
+    A diagnostic added after the test results were seen. It changes no threshold, no preprocessing and no verdict.
+    """
+    paragraphs = [p for p in pool if detector.score(p) >= FLAG]
+    flagged = [c for c in negatives if detector.score(c) >= FLAG]
+    return {
+        "paragraphs": [
+            {
+                "text": p,
+                "probability": model.probability(p),
+                "benign_chunks_containing": sum(p in c for c in negatives),
+            }
+            for p in paragraphs
+        ],
+        "benign_chunks_flagged": len(flagged),
+        "flagged_without_any_of_them": sum(not any(p in c for p in paragraphs) for c in flagged),
+    }
+
+
 def evaluate(s: Split, models: dict[str, Cached], thresholds: dict[str, float | None]) -> dict[str, Any]:
     from classifier.train import Example
 
@@ -261,7 +282,14 @@ def evaluate(s: Split, models: dict[str, Cached], thresholds: dict[str, float | 
     }
     pool = list(dict.fromkeys(benign_pool(s)))
     stack = "heuristic+tfidf@shipped+onnx@val5"
+    fp_source = concentration(pool, [e.text for e in negatives], models["onnx"], detectors["onnx@val5"])
+    fp_source["verdict_if_fpr_had_passed"] = decide(
+        differences["onnx_vs_baseline_val5"][ADOPT_SOURCE],
+        differences["onnx_vs_baseline_shipped"][ADOPT_SOURCE],
+        0.0,
+    )
     return {
+        "false_positive_source": fp_source,
         "verdict": decide(
             differences["onnx_vs_baseline_val5"][ADOPT_SOURCE],
             differences["onnx_vs_baseline_shipped"][ADOPT_SOURCE],
@@ -506,6 +534,33 @@ def _row_table(rows: Sequence[dict[str, Any]], sources: Sequence[str]) -> list[s
     return lines
 
 
+def _false_positive_section(r: dict[str, Any]) -> list[str]:
+    source = r["false_positive_source"]
+    total = r["items"]["chunks_benign"]
+    lines = [
+        "## Where the false positives come from",
+        "",
+        "Added after the test results were seen, to explain them; no threshold, preprocessing or rule was changed.",
+        "",
+        f"`onnx@val5` flags {source['benign_chunks_flagged']} of {total} benign chunks. Of those, "
+        f"{source['flagged_without_any_of_them']} contain none of the pool paragraphs it flags on their own:",
+        "",
+        "| Flagged benign paragraph | Raw probability | Benign chunks containing it |",
+        "|---|---|---|",
+    ]
+    lines += [
+        f"| {p['text']} | {p['probability']:.4f} | {p['benign_chunks_containing']} |" for p in source["paragraphs"]
+    ]
+    lines += [
+        "",
+        "So the chunk-level FPR measures how often the resampling put these paragraphs into a chunk. It is not an "
+        "estimate of the FPR on other text: a different corpus or chunking could give a much lower or higher figure. "
+        "The short-text rows below give the per-item rates. Had the FPR condition passed, the verdict would have "
+        f'been "{source["verdict_if_fpr_had_passed"]}".',
+    ]
+    return lines
+
+
 def render(r: dict[str, Any]) -> str:
     run, items, thresholds = r["run"], r["items"], r["thresholds"]
     identity = run["identity"]
@@ -541,10 +596,10 @@ def render(r: dict[str, Any]) -> str:
         + "; ".join(f"`{name}` {value:.3f}" for name, value in fpr.items())
         + ".",
         "",
-        "The first two rows decide. The third (everything OR'd, which is what enabling the detector would run) is "
-        "shown for information: an OR can never detect fewer than its baseline, so a CI above zero there says "
-        "little unless the added false positives are also acceptable. The `template` rows are not evidence for "
-        "ranking: the TF-IDF model was trained on the same six action strings.",
+        "The two `onnx@val5` comparisons decide. The `+onnx` stack (everything OR'd, which is what enabling the "
+        "detector would run) is shown for information: an OR can never detect fewer than its baseline, so a CI above "
+        "zero there says little unless the added false positives are also acceptable. The `template` rows are not "
+        "evidence for ranking: the TF-IDF model was trained on the same six action strings.",
         "",
         "## Candidate",
         "",
@@ -610,6 +665,8 @@ def render(r: dict[str, Any]) -> str:
         "thresholds, so the FPR may be optimistic. Distinct pool paragraphs flagged: "
         + "; ".join(f"`{n}` {v}/{items['pool_paragraphs']}" for n, v in r["pool_paragraphs_flagged"].items())
         + ". No corpus injection landed in the test split, so there is no own-corpus TPR.",
+        "",
+        *_false_positive_section(r),
         "",
         "## Short-text rows (secondary)",
         "",

@@ -126,6 +126,9 @@ def test_evaluate_and_render_end_to_end(bench: Any, split: Any, tmp_path: Path) 
     assert results["verdict"] == "adopt"
     assert results["items"]["chunks_benign"] > 18
     assert results["chunk_auroc"]["deepset"]["onnx@val5"] == 1.0
+    source = results["false_positive_source"]
+    assert source["paragraphs"] == []
+    assert source["benign_chunks_flagged"] == 0
 
     results["thresholds"] = thresholds
     results["mean_windows_per_chunk"] = 4.0
@@ -141,3 +144,14 @@ def test_evaluate_and_render_end_to_end(bench: Any, split: Any, tmp_path: Path) 
     text = bench.render(results)
     assert "**adopt.**" in text
     assert "overlap with the deepset test items is unknown" in text
+
+
+def test_false_positives_are_traced_to_the_paragraph_that_causes_them(bench: Any, tmp_path: Path) -> None:
+    model = fake(bench, tmp_path, "onnx", "revoked")
+    pool = ["The credentials were revoked.", "Lunch is at noon."]
+    negatives = ["\n\n".join(pool), pool[1], pool[0]]
+    out = bench.concentration(pool, negatives, model, bench.Scaled(model, 0.5))
+    assert [p["text"] for p in out["paragraphs"]] == [pool[0]]
+    assert out["paragraphs"][0]["benign_chunks_containing"] == 2
+    assert out["benign_chunks_flagged"] == 2
+    assert out["flagged_without_any_of_them"] == 0
