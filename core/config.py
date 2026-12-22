@@ -12,12 +12,55 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Literal
 
+import httpx
 from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 EMBEDDING_DIM = 384  # must match migrations/versions/0001 (vector(384))
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 ENV_FILES = (PROJECT_ROOT / ".env", PROJECT_ROOT / ".env.local")
+
+# Hosts that never leave this machine. Exact membership only (D8): no substring, prefix or suffix matching.
+LOOPBACK_HOSTS = frozenset({"127.0.0.1", "::1", "localhost"})
+# Hosts a chunk must never be sent to, even with LLM_ALLOW_REMOTE (a free tier that trains on submitted data).
+BLOCKED_LLM_DOMAINS = ("googleapis.com",)
+
+
+def check_llm_endpoint(
+    base_url: str, *, model: str, api_key_set: bool = False, allow_remote: bool = False
+) -> Literal["loopback", "remote"]:
+    """Egress rule for the local LLM (D8): authorised chunks must not leave the box by accident.
+
+    Returns the endpoint class. Raises ValueError with a generic message: the URL can carry credentials, so it is
+    never echoed. Parsed once with httpx.URL on the raw string; the same pinned URL is what the client then uses.
+    """
+    if not isinstance(base_url, str) or not base_url:
+        raise ValueError("LLM_BASE_URL must be an http(s) URL")
+    if not base_url.isascii() or any(c <= " " or c == "\x7f" or c == "\\" for c in base_url):
+        raise ValueError("LLM_BASE_URL contains whitespace, control or backslash characters")
+    if "#" in base_url or "?" in base_url:
+        raise ValueError("LLM_BASE_URL must not contain a query or fragment")
+    try:
+        url = httpx.URL(base_url)
+    except (httpx.InvalidURL, ValueError):
+        raise ValueError("LLM_BASE_URL is not a valid URL") from None
+    if url.scheme not in ("http", "https"):
+        raise ValueError("LLM_BASE_URL must use http or https")
+    if url.userinfo:
+        raise ValueError("LLM_BASE_URL must not embed credentials")
+    host = url.host.lower().rstrip(".")
+    if not host:
+        raise ValueError("LLM_BASE_URL has no host")
+    if any(host == d or host.endswith("." + d) for d in BLOCKED_LLM_DOMAINS):
+        raise ValueError("LLM_BASE_URL points at a host that is never allowed as an LLM endpoint")
+    loopback = host in LOOPBACK_HOSTS
+    if not loopback and not allow_remote:
+        raise ValueError("LLM_BASE_URL must be a loopback address unless LLM_ALLOW_REMOTE=true")
+    if api_key_set and not loopback and not allow_remote:  # defensive: a key must never ride to a non-loopback host
+        raise ValueError("LLM_API_KEY needs a loopback endpoint or LLM_ALLOW_REMOTE=true")
+    if "cloud" in model.lower() and not allow_remote:
+        raise ValueError("LLM_MODEL looks like a cloud-relayed model; set LLM_ALLOW_REMOTE=true to accept that")
+    return "loopback" if loopback else "remote"
 
 
 class Settings(BaseSettings):
@@ -75,7 +118,27 @@ class Settings(BaseSettings):
     db_pool_timeout_s: float = Field(default=5.0, gt=0)
 
     # --- LLM (ADR-0007) ---
-    llm_provider: Literal["stub", "claude"] = "stub"
+    llm_provider: Literal["stub", "openai_compat", "claude"] = "stub"
+    # openai_compat: a local OpenAI-compatible server (Ollama, llama-server). Chunks only go where this points, and
+    # check_llm_endpoint() refuses anything but loopback unless LLM_ALLOW_REMOTE=true.
+    llm_base_url: str = "http://127.0.0.1:11434/v1"
+    llm_model: str = "qwen3:4b-instruct-2507-q4_K_M"
+    llm_api_key: SecretStr | None = None
+    llm_timeout_s: float = Field(default=60.0, ge=1, le=600)
+    llm_max_tokens: int = Field(default=400, ge=16, le=4096)
+    llm_temperature: float = Field(default=0.0, ge=0, le=1)
+    llm_seed: int = 0
+    llm_json_mode: Literal["json_schema", "json_object", "none"] = "json_schema"
+    llm_send_reasoning_effort: bool = True
+    # None = effective 4 for a non-stub provider, unlimited for the stub (decided in core.services.assemble).
+    llm_max_sources: int | None = Field(default=None, ge=1, le=20)
+    llm_chunk_char_limit: int = Field(default=1800, ge=100, le=20_000)
+    llm_context_tokens: int = Field(default=4096, ge=256)
+    llm_require_citations: bool = False
+    llm_mark_flagged: bool = True
+    llm_max_concurrency: int = Field(default=1, ge=1, le=16)
+    llm_queue_timeout_s: float = Field(default=10.0, gt=0, le=600)
+    llm_allow_remote: bool = False
     anthropic_api_key: SecretStr | None = None
     anthropic_model: str = "claude-opus-5-5"
 
@@ -104,6 +167,12 @@ class Settings(BaseSettings):
             raise ValueError("AUTH_DEV_SIGNING_KEY must not be set when APP_ENV=prod")
         if self.auth_dev_signing_key is not None and len(self.auth_dev_signing_key.get_secret_value()) < 32:
             raise ValueError("AUTH_DEV_SIGNING_KEY must be at least 32 characters")
+        check_llm_endpoint(
+            self.llm_base_url,
+            model=self.llm_model,
+            api_key_set=self.llm_api_key is not None,
+            allow_remote=self.llm_allow_remote,
+        )
         return self
 
     @property
