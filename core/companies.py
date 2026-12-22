@@ -162,15 +162,16 @@ def companies_dir(settings: Settings) -> Path:
 
 
 def list_companies(directory: Path, *, sample: Path = SAMPLE_ROOT) -> list[Company]:
-    """The bundled sample first, then the direct sub-folders of `directory` by name."""
+    """The bundled sample first, then the direct sub-folders of `directory` by name. Raises OSError when the
+    directory cannot be listed: that must not look like every folder being gone."""
     try:
         folders = sorted(
             (p for p in directory.iterdir() if not p.name.startswith((".", "_")) and not _is_link(p) and p.is_dir()),
             key=lambda p: (p.name.lower(), p.name),
         )
-    except OSError:
+    except (FileNotFoundError, NotADirectoryError):
         folders = []
-    found = [_company(sample, SAMPLE_SLUG, SAMPLE_NAME)]
+    found = [sample_company(sample)]
     slugs = [slugify(f.name) for f in folders]
     for folder, slug in zip(folders, slugs, strict=True):
         problem = None
@@ -182,6 +183,10 @@ def list_companies(directory: Path, *, sample: Path = SAMPLE_ROOT) -> list[Compa
             problem = f"Another folder also gives the name {slug}; rename one of them."
         found.append(_company(folder, slug, _printable(folder.name), problem))
     return found
+
+
+def sample_company(root: Path = SAMPLE_ROOT) -> Company:
+    return _company(root, SAMPLE_SLUG, SAMPLE_NAME)
 
 
 def find_company(companies: Sequence[Company], slug: str) -> Company | None:
@@ -285,8 +290,9 @@ class CheckedSource(LocalFolderSource):
 
     @property
     def progress(self) -> tuple[int, int]:
-        """(different documents fetched, documents checked). A new document is fetched twice."""
-        return len(self._fetched), len(self.checked.entries)
+        """(different documents fetched, documents that can be loaded). A new document is fetched twice."""
+        loadable = self.checked.entries.keys() - self.checked.unread  # the count the check showed
+        return len(self._fetched & loadable), len(loadable)
 
     def snapshot(self) -> SourceSnapshot:
         if _is_link(self.docs_dir):

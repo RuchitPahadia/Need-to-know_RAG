@@ -766,7 +766,10 @@ RENAMED = WITH_SAM.replace('viewers: ["group:crew"] }', 'viewers: ["group:crew"]
 
 @pytest.mark.parametrize(
     ("acl", "text", "old"),
-    [(WITH_SAM, "# Rigging Notes\nRedacted.", "MST-RIG-1A2B"), (RENAMED, DOCUMENTS["rigging.md"], '"title":"Rigging Notes"')],
+    [
+        (WITH_SAM, "# Rigging Notes\nRedacted.", "MST-RIG-1A2B"),
+        (RENAMED, DOCUMENTS["rigging.md"], '"title":"Rigging Notes"'),
+    ],
     ids=["text", "title"],
 )
 @pytest.mark.parametrize("how", ["loads", "saved-again", "embedder-fails"])
@@ -831,3 +834,47 @@ async def test_a_failed_reload_names_the_admin_it_left_behind(demo: Demo, monkey
     assert (after["state"], after["admin"]) == ("open", "tom")
     assert after["error"] is not None
     await board(demo.client, THEATRE, "tom")
+
+
+async def test_a_companies_folder_that_cannot_be_listed_retires_nothing(
+    demo: Demo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await load(demo.client, THEATRE)
+    real = Path.iterdir
+
+    def unreadable(path: Path) -> Any:
+        if path == demo.folder.parent:
+            raise PermissionError(SECRET)
+        return real(path)
+
+    with monkeypatch.context() as patched:
+        patched.setattr(Path, "iterdir", unreadable)
+        r = await demo.client.get("/companies")
+        assert (r.status_code, r.json()) == (500, {"detail": api_companies.UNLISTED})
+    assert (await item(demo.client, THEATRE))["state"] == "open"
+
+
+async def test_a_listing_read_before_a_load_does_not_close_what_it_opened(
+    demo: Demo, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await load(demo.client, THEATRE)
+    entered, release = asyncio.Event(), asyncio.Event()
+    real = demo.backend.stored_slugs
+
+    async def slow_once() -> set[str]:
+        if not entered.is_set():
+            entered.set()
+            await release.wait()
+        return await real()
+
+    monkeypatch.setattr(demo.backend, "stored_slugs", slow_once)
+    listing = asyncio.create_task(demo.client.get("/companies"))
+    await entered.wait()
+    try:
+        shutil.rmtree(demo.folder)
+        write_theatre(demo.folder.parent, "it theatre")
+        assert (await load(demo.client, THEATRE))["state"] == "open"
+    finally:
+        release.set()
+    await listing
+    assert demo.app.state.host.served_app(THEATRE) is not None

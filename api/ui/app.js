@@ -894,7 +894,12 @@ function changeLines(changes) {
   return lines;
 }
 
-const progressText = ({ progress }) => (progress ? `${progress.done} of ${progress.total} documents` : "Loading");
+function progressText({ progress }) {
+  if (!progress) return "Loading";
+  // Storage is set up before the first document is read, which on a first open is most of the wait.
+  if (!progress.done) return `Getting ready to load ${counted(progress.total, "document", "documents")}`;
+  return `${progress.done} of ${progress.total} documents`;
+}
 
 function deletion() {
   const v = state.visit;
@@ -934,14 +939,11 @@ function checkParts(v) {
     const titles = (ids) => ids.map((id) => check.documents.find((d) => d.id === id)?.title ?? "a document");
     const lines = check.changes ? changeLines(check.changes) : [];
     if (check.changes) {
-      parts.push(
-        section("What changes", lines) ??
-          el("p", { class: "part", text: "Nothing changes for any person or document." }),
-      );
       // A group or a folder rule can change without moving anyone, and still has to be loaded.
-      if (check.changes.not_loaded && !lines.length) {
-        parts.push(el("p", { class: "part", text: "The folder is not what was last loaded." }));
-      }
+      const nothing = check.changes.not_loaded
+        ? "Nobody gains or loses a document, but the folder is not what was last loaded."
+        : "Nothing changes for any person or document.";
+      parts.push(section("What changes", lines) ?? el("p", { class: "part", text: nothing }));
     }
     if (check.fingerprint) {
       const people = counted(check.people.length, "person", "people");
@@ -960,9 +962,7 @@ function checkParts(v) {
     const earlier = "Keys you took away earlier stay away.";
     // Without it, a document whose only key was taken looks like a mistake in acl.yaml.
     const taken = reload ? v.board?.revoked : item.stored;
-    if (taken && !check.warnings.includes(earlier)) {
-      parts.push(el("p", { class: "part", text: earlier }));
-    }
+    if (taken) parts.push(el("p", { class: "part", text: earlier }));
     const label = reload ? "Load these changes" : "Open this company";
     if (running(item)) {
       actions.push(el("button", { type: "button", class: "primary", text: label, disabled: "" }));
@@ -1008,6 +1008,16 @@ function summary(v) {
   return [byId("check-heading").textContent + ".", must, said].filter(Boolean).join(" ");
 }
 
+// What is already on the open cabinet keeps its row and column, so before and after can be compared.
+function keepPlaces(v, check) {
+  for (const list of ["people", "documents"]) {
+    const shown = v.board?.[list].map((x) => x.id) ?? [];
+    const place = (x) => (shown.includes(x.id) ? shown.indexOf(x.id) : shown.length);
+    check[list].sort((a, b) => place(a) - place(b));
+  }
+  return check;
+}
+
 // Resolves once the newest check of this visit is on screen; an older reply is dropped.
 async function readCheck() {
   const v = state.visit;
@@ -1015,7 +1025,7 @@ async function readCheck() {
   let check = null;
   let failure = null;
   try {
-    check = await send(`/companies/${v.slug}/check`, { signal: v.abort.signal });
+    check = keepPlaces(v, await send(`/companies/${v.slug}/check`, { signal: v.abort.signal }));
   } catch (error) {
     failure = error;
   }
@@ -1226,6 +1236,7 @@ function show(item, message = "") {
     emptyCabinet("");
     paint();
     renderCheck();
+    announce(`${byId("check-heading").textContent}.`);
     return Promise.resolve();
   }
   if (item.state === "open" && !running(item)) return showOpen();
@@ -1253,10 +1264,11 @@ async function lookAgain() {
   if (!item) return show(state.companies[0]);
   // The server stopped serving it, as when its folder is gone: the open page would only get "not open".
   if (v.item.state === "open" && item.state === "closed") return show(item);
-  if (v.view !== "check" || !v.check || v.item.state !== "closed") return;
+  if (v.view !== "check" || !v.check) return;
   const read = ++v.checkRead;
   const check = await send(`/companies/${v.slug}/check`, { signal: v.abort.signal }).catch(() => null);
   if (!current(v) || read !== v.checkRead || !check || isBusy(v)) return;
+  keepPlaces(v, check);
   // Drawn again only when something differs, so an open question about deleting stays.
   if (JSON.stringify(check) === JSON.stringify(v.check)) return;
   v.item = item;
@@ -1268,7 +1280,7 @@ async function lookAgain() {
   headline(check.people);
   renderCabinet();
   if (inside) byId("check-heading").focus({ preventScroll: true });
-  announce("The folder changed. The check is up to date.");
+  announce(`The folder changed. ${summary(v)}`);
 }
 
 /* Start */

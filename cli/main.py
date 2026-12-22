@@ -599,7 +599,11 @@ def company_list() -> None:
     except Exception as exc:
         typer.echo(f"Stored data is not shown: the database cannot be reached ({type(exc).__name__}).", err=True)
     seen: set[str] = set()
-    for company in list_companies(companies_dir(settings)):
+    try:
+        companies = list_companies(companies_dir(settings))
+    except OSError:
+        raise _fail("The companies folder cannot be read.") from None
+    for company in companies:
         owner = company.slug not in seen
         seen.add(company.slug)
         line = f"{company.slug or '-'}  {company.name}"
@@ -620,13 +624,19 @@ def company_check(target: str = typer.Argument(..., help="A company's slug, or a
 
     use_utf8_output()
     settings = _demo_settings_or_fail()
-    company = find_company(list_companies(companies_dir(settings)), target)
+    try:
+        company = find_company(list_companies(companies_dir(settings)), target)
+    except OSError:
+        raise _fail("The companies folder cannot be read.") from None
     if company is None:
         folder = Path(target).resolve()
         if not folder.is_dir():
             raise _fail(f"No company or folder is called {target!r}.")
         # Listed from its parent, so company.yaml and name clashes are reported as the page reports them.
-        listed = (c for c in list_companies(folder.parent) if c.root.resolve() == folder)
+        siblings: list[Company] = []
+        with contextlib.suppress(OSError):
+            siblings = list_companies(folder.parent)
+        listed = (c for c in siblings if c.root.resolve() == folder)
         company = next(listed, Company(slugify(folder.name), folder.name, folder))
     report = run(check(company, max_document_bytes=settings.max_document_bytes)).report
 

@@ -180,7 +180,7 @@ class LocalFolderSource:
             raw = yaml.load(text, Loader=_StrictLoader) or {}  # noqa: S506 (SafeLoader subclass)
         except yaml.YAMLError as exc:
             where = _place(exc)
-            message = f"{self.acl_path.name} is not valid YAML{where}: {type(exc).__name__}"
+            message = f"{self.acl_path.name} is not valid YAML{where}"
             raise AclValidationError(message) from exc
         if not isinstance(raw, dict):
             raise AclValidationError("acl.yaml must be a mapping")

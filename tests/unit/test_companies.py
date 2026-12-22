@@ -452,3 +452,14 @@ async def test_linked_settings_files_are_not_followed(tmp_path: Path, name: str)
     result = await check(listed)
     said = result.report.problems if name == "acl.yaml" else result.report.warnings
     assert any(name in s and "link" in s for s in said)
+
+
+async def test_progress_does_not_count_what_the_check_left_out(tmp_path: Path) -> None:
+    root = write(tmp_path)
+    (root / "docs" / "broken.pdf").write_bytes(b"not a pdf")
+    result = await check(company(root))
+    assert result.checked is not None
+    source = CheckedSource(result.checked)
+    assert source.progress == (0, len(result.report.documents))
+    await memory_services(make_settings()).ingest.sync(source)
+    assert source.progress == (len(result.report.documents),) * 2

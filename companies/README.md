@@ -78,14 +78,17 @@ This needs no database. It prints the problems that stop the company from openin
 
 ## After you edit a file
 
-- A company that is not open: the page reads the folder again when you come back to its window, or choose the company
-  again.
+- A company that is not open: the page reads the folder again when you come back to its window, or reload the page.
 - An open company: press **Check for changes**, read them, then **Load these changes**. Until then it serves what was
   loaded before.
 - A file that cannot be read (a damaged PDF, text that is not UTF-8, a file over the size limit) is named in the warnings
   and is not loaded. If it was loaded before, loading removes what was stored.
 
 ## Where your files go
+
+Opening a company copies the text of its documents into a database of its own on your Postgres server. To remove it,
+open the company, press **Check for changes** and then **Delete stored data** at the end of that view, or run
+`uv run nkrag company delete corner-bakery --yes`. Your folder stays.
 
 Folders you add here are not committed to git. But if this project is inside OneDrive (or Dropbox, or similar), that
 service uploads them anyway. To keep a company off it, put it elsewhere and set `COMPANIES_DIR` in `.env` to the folder

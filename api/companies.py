@@ -37,6 +37,7 @@ from core.companies import (
     list_companies,
     load_outcome,
     manifest_users,
+    sample_company,
     valid_slug,
 )
 from core.company_stack import CompanyBackend, OpenCompany
@@ -55,6 +56,7 @@ log = get_logger(__name__)
 NOT_OPEN = "That company is not open."
 UNKNOWN = "There is no company folder with that name."
 BUSY = "That company is busy; try again when it has finished."
+UNLISTED = "The companies folder could not be read; try again."
 CHANGED = "The folder changed since it was checked; check it again."
 UNAVAILABLE = "The database or the permission service cannot be reached; try again."
 DELETE_FAILED = "The stored data could not be deleted; delete it again."
@@ -205,7 +207,11 @@ class CompanyHost:
         return entry.served.app if entry and entry.served else None
 
     async def _companies(self) -> list[Company]:
-        return await asyncio.to_thread(list_companies, companies_dir(self.settings))
+        try:
+            return await asyncio.to_thread(list_companies, companies_dir(self.settings))
+        except OSError as exc:
+            log.warning("company_list_folders_failed", error=type(exc).__name__)
+            raise HTTPException(status.HTTP_500_INTERNAL_SERVER_ERROR, UNLISTED) from None
 
     async def _stored(self) -> set[str]:
         try:
@@ -238,8 +244,9 @@ class CompanyHost:
         )
 
     async def listing(self) -> Listing:
-        companies = await self._companies()
+        # The folders last: a load during a slow database call must not be judged by an older list.
         stored = await self._stored()
+        companies = await self._companies()
         for slug, known in list(self._entries.items()):
             if not known.lock.locked():
                 await self._retire_if_replaced(known, find_company(companies, slug))
@@ -446,7 +453,7 @@ class CompanyHost:
 
     async def start(self) -> None:
         """Open the bundled sample. Errors are raised, so the demo can say why it did not start."""
-        sample = (await self._companies())[0]
+        sample = await asyncio.to_thread(sample_company)
         result = await self._check_folder(sample)
         if result.checked is None:
             raise LoadFailed(f"The sample company cannot be opened: {result.report.problems[0]}")
