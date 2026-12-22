@@ -1,0 +1,82 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Need-to-Know RAG: the key cabinet</title>
+  <!-- Not an image: it only stops the browser asking for /favicon.ico, which has no route. -->
+  <link rel="icon" href="/demo/style.css">
+  <link rel="stylesheet" href="/demo/style.css">
+  <script src="/demo/app.js" defer></script>
+</head>
+<body>
+  <svg xmlns="http://www.w3.org/2000/svg" class="sprite" width="0" height="0" aria-hidden="true" focusable="false">
+    <symbol id="hook" viewBox="0 0 40 44">
+      <path d="M20 4 V13 A3.25 3.25 0 0 0 26.5 13" fill="none" stroke="#14252D" stroke-width="2.25" stroke-linecap="round"/>
+      <circle cx="20" cy="4" r="3" fill="#7F938E" stroke="#14252D" stroke-width="1"/>
+    </symbol>
+    <symbol id="key" viewBox="0 0 40 44">
+      <path d="M18 24 H22 V31 H27.5 V34.5 H24.5 V36.5 H27.5 V41 H22 L20 43 L18 41 Z"
+            fill="#C08A24" stroke="#6B4708" stroke-width="1.25" stroke-linejoin="round"/>
+      <path d="M20 9.5 A8 8 0 1 1 19.99 9.5 Z M20 13 A4.5 4.5 0 1 0 20.01 13 Z" fill-rule="evenodd"
+            fill="#C08A24" stroke="#6B4708" stroke-width="1.25"/>
+      <rect x="15.5" y="24.5" width="9" height="3" rx="1" fill="#C08A24" stroke="#6B4708" stroke-width="1.25"/>
+      <path d="M20 29 V40" fill="none" stroke="#6B4708" stroke-width="0.75"/>
+    </symbol>
+  </svg>
+
+  <header class="masthead">
+    <h1>One question, five sets of keys</h1>
+    <p class="lede">Each answer comes only from documents that person can open, checked live.</p>
+    <form id="ask-form" autocomplete="off">
+      <label for="question">Question for all five people</label>
+      <div class="ask-line">
+        <input id="question" name="question" type="text" maxlength="2000" required
+               value="What are the salary bands for a Senior Engineer?">
+        <button id="ask" type="submit" class="primary">Ask everyone</button>
+      </div>
+    </form>
+    <ul class="presets" aria-label="Sample questions">
+      <li><button type="button" data-question="How many vacation days do employees get?">Vacation days</button></li>
+      <li><button type="button" data-question="What are the salary bands for a Senior Engineer?">Salary bands</button></li>
+      <li><button type="button" data-question="Which roles are cut by the workforce reduction plan?">Workforce plan</button></li>
+      <li><button type="button" data-question="What is project Kestrel?">Project Kestrel</button></li>
+      <li><button type="button" data-question="What time does the office close?">Closing time</button></li>
+    </ul>
+    <p id="provider" class="small"></p>
+    <noscript><p class="notice">This page needs JavaScript to read the key cabinet and ask the questions.</p></noscript>
+    <p id="notice" class="notice" hidden></p>
+  </header>
+
+  <main class="layout">
+    <section class="cabinet-column" aria-labelledby="cabinet-heading">
+      <h2 id="cabinet-heading">Key cabinet</h2>
+      <p class="small">Only you see this cabinet. The people in it are never told which documents they can't open. A turned key marks a document used in that person's answer.</p>
+      <div class="cabinet">
+        <table>
+          <caption class="hidden-text">Which person holds a key to which document</caption>
+          <thead>
+            <tr id="people-row"><th scope="col" class="doc-head">Document</th></tr>
+          </thead>
+          <tbody id="keys-body">
+            <tr><td class="loading">Reading the cabinet</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <div id="report" class="report" tabindex="-1" hidden></div>
+      <div id="panel" class="panel" tabindex="-1">
+        <p>Choose a key to see why that person has it.</p>
+      </div>
+      <button id="reset" type="button" disabled>Put all keys back</button>
+    </section>
+
+    <section class="answers-column" aria-labelledby="answers-heading">
+      <h2 id="answers-heading">Answers</h2>
+      <p id="asked" class="small"></p>
+      <ol id="answers" class="answers"></ol>
+    </section>
+  </main>
+
+  <p id="live" class="hidden-text" aria-live="polite"></p>
+</body>
+</html>
