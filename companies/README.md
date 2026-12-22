@@ -11,7 +11,8 @@ With Postgres and OpenFGA running (the project README says how), from the projec
 uv run nkrag demo
 ```
 
-It prints the address of the page. Choose a company in the menu.
+It prints the address of the page. Choose a company in the menu. On Windows, `.\scripts\demo.ps1` starts Postgres, OpenFGA
+and the demo in one step and opens the page.
 
 ## What to put where
 

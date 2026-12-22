@@ -70,14 +70,14 @@ Problems block opening. Warnings do not.
 
 - **Problems:** `acl.yaml` missing or malformed, `docs/` missing, no people, no documents, no admin, more than 25 people or 250
   documents (the page cannot show more yet), a slug clash.
-- **Warnings:** everything the loader already reports; files of an unsupported type (counted by extension; the loader skips them
-  silently today, so the loader gets this warning); files over `MAX_DOCUMENT_BYTES`; problems in `company.yaml`.
+- **Warnings:** everything the loader already reports; files of an unsupported type (named, up to five; the loader used to skip
+  them silently); files over `MAX_DOCUMENT_BYTES`; problems in `company.yaml`.
 - **Lists to look at:** documents everyone can open (`user:*`, directly or through a folder) and documents nobody can open. A document with
   no rule is one nobody can open.
 - **Changes:** when the company is open, the difference between what the live check says now and what it would say after loading the
   folder with the current revocations kept: people and documents added or removed, and each person's gained and lost documents.
   Revocations name documents by id, so a document that is already stored keeps its stored id in the check; a person whose key was taken
-  away must not show up as gaining it. A closed company that has stored data gets the sentence "Keys you took away earlier stay away."
+  away must not show up as gaining it. An open company with revocations gets the sentence "Keys you took away earlier stay away."
 - **Fingerprint:** a hash of everything the check used: principals, and each document's path, title, access and the SHA-256 of its bytes (the check
   reads the files anyway; modified times are not used, because OneDrive changes them). Opening needs the fingerprint of the check that was
   shown. The checked source used by the sync holds what was checked: `snapshot()` compares people, rules and paths, and `fetch()` compares
@@ -111,7 +111,7 @@ Check: {"slug": "...", "name": "...", "fingerprint": "...", "can_load": true, "p
         "people": [{"id": "ada", "admin": false, "groups": ["creative"]}],
         "documents": [{"id": "<uuid>", "title": "...", "path": "..."}],
         "access": [{"user_id": "ada", "document_id": "<uuid>", "via": ["group"]}],
-        "everyone": ["<uuid>"], "nobody": ["<uuid>"],
+        "everyone": ["<uuid>"], "nobody": ["<uuid>"], "revoked": 0,
         "changes": null}
 changes: {"people_added": [], "people_removed": [], "documents_added": ["title"], "documents_removed": ["title"],
           "documents_edited": ["title"], "gained": [{"user_id": "ada", "title": "..."}], "lost": [],
@@ -200,18 +200,9 @@ elsewhere.
 
 ## 8. Where the build differs
 
-As of 2026-12-23. Found by reading the code; [STATUS.md](../STATUS.md) lists these with the other known limits.
+As of 2026-12-23. [STATUS.md](../STATUS.md) has the known limits.
 
-- **Section 4, a gone folder.** Only the list stops serving an open company whose folder is gone. A check or load of it
-  answers 404 first, and a load that is refused (409 or 422) stops nothing. A check does stop serving a company whose slug
-  now means another folder; a load does so only once it is accepted.
-- **Section 1, a bad folder.** A company folder that may not be read is not turned into a warning: the list, check, load,
-  delete and reset answer 500 for every company until access is restored.
-- **Section 5, returning to the window.** The list is read again, but the "folder is gone" view is not redrawn when the
-  folder comes back, and a closed check stays on screen when its folder goes. Reloading the page or choosing another company
-  and back shows the current state.
-- **Section 5, a closed company with taken keys.** The cabinet of the check still draws them, although they stay away once it
-  opens. Only the sentence "Keys you took away earlier stay away." says so.
-- **Section 5, after a failed load of an open company.** "Keys you took away earlier stay away." is not shown.
-- **Section 5, comparing before and after.** The check of an open company keeps the cabinet's order of rows and columns; the
-  cabinet drawn after a successful load may not.
+- **Section 5, a closed company with taken keys.** The cabinet of the check still draws them, because the check of a closed
+  company does not read its database. The page says: "If you took keys away earlier, they stay away, even where this cabinet
+  shows them."
+- **Section 5, long lists.** More than nine names are cut to eight and "and 14 more" or "Show 14 more". The cabinet has them all.

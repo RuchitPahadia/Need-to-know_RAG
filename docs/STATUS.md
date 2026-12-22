@@ -11,34 +11,28 @@ lane, P3-S, is deferred and not built). Weeks 1–2 of `docs/ROADMAP.md` are don
   bundled. The page has a company menu, shows before loading who could open what, shows what an edit would change, and can
   delete what it stored. Each company has its own Postgres database and OpenFGA store. New: `nkrag company list`, `check`
   and `delete`. The demo no longer opens the application's database or store.
-- **Gates:** ruff, format and mypy clean; `pytest` 1255 passed, 1 skipped (`gates.sh`, on the code of `1587781`).
+- **Gates:** ruff, format and mypy clean; `pytest` 1263 passed, 1 skipped.
 - **Integration:** `pytest -m integration` 16 passed on the Windows dev stack (real Postgres and OpenFGA), with its own test
   database, on the same code.
 - **Browser:** headless Chrome on the same stack and code, stub provider: the sample, the theatre and a dropped-in folder;
   open, take a key, put it back, edit, check, load, delete; an edit between check and load; two folders of one slug; a
   folder gone; switching while replies are on the way; a stopped server; 360 px. No unexpected console, CSP or network
-  entry. The driver is not part of the repo. The 12-person, 59-document evaluation corpus was run during the build, not
-  on this code.
+  entry. The driver is not part of the repo. The 12-person, 59-document evaluation corpus was opened, edited and
+  reloaded as a company too.
 - **Reviews:** three rounds of agent review, including attack scripts in memory and on real Postgres and OpenFGA, and
-  newcomer runs in headless Chrome. The blockers and majors of rounds 1 and 2 (stored text served after it had left the
-  folder, edits that could not be loaded) were fixed and have tests; some minor findings were left (arrow keys on the menu
-  switch company at once, the button's place at 360 px). Round 3's findings are not fixed; the ones that matter are below.
+  newcomer runs in headless Chrome. All blockers and majors were fixed and have tests or a browser check: stored text served
+  after it had left the folder, edits that could not be loaded, a folder that came back and could only be deleted. Some
+  minor findings were left; the ones that matter are under the limits.
 - **Not checked:** the page with a local model; any browser other than Chrome; a real screen reader; a phone or touch; a
   hard kill in the middle of a reload of changed content; two demo processes on one namespace.
-- **Known limits, open from review round 3:**
-  - **A folder that was gone and comes back** (major): the page stays on "The folder of X is gone" and offers only to
-    delete the stored data, revocations included. Reload the page first. A closed company whose folder is removed likewise
-    keeps its old check until the page is reloaded.
-  - A company whose folder is gone is served until the company list is next read; a check or load answers an error without
-    stopping it.
-  - One company folder that may not be read makes the list, check, load, delete and reset answer 500 for every company.
-  - After a failed load of an open company, the sentence about taken keys is missing, and documents that changed are hidden
-    until a load succeeds, with nothing on the page saying so; the next check lists them as new documents. Rows and columns
-    can move after a load.
-  - The check of a closed company still draws the keys that were taken away, with only a sentence saying they stay away.
-  - Usability: with many documents the Load button and its error are far down the page; a key's panel offers to remove the
-    person from every group, related to the document or not; a refused **Put all keys back** says the same thing twice;
-    some warnings are jargon and skipped files are only counted by extension.
+- **Known limits:**
+  - The check of a closed company still draws keys that were taken away, because it does not read the database; a sentence
+    says they stay away.
+  - After a failed load of an open company, edited documents stay hidden until a load succeeds. The page says so, but the
+    next check lists them as new documents.
+  - A key's panel offers to remove the person from every group, related to the document or not.
+  - Arrow keys on the closed company menu switch company at once.
+  - A company can have at most 25 people and 250 documents.
 - **Other limits:** check, load and delete need no token, so any local process can use them. A folder replaced by another
   of the same slug reuses the stored data, so a token for a user id and that company's revocations carry over. Every open
   company holds up to 6 database connections.
