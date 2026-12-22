@@ -1,7 +1,39 @@
 # Status
 
-_Last updated: 2026-12-22, after Phase 4 of `docs/plans/free-local-stack.md` (optional ONNX injection detector built,
-measured once, not adopted). Weeks 1–2 of `docs/ROADMAP.md` are done._
+_Last updated: 2026-12-22, after Phase 5, the last phase of `docs/plans/free-local-stack.md` (the optional Gemini judge
+lane, P3-S, is deferred and not built). Weeks 1–2 of `docs/ROADMAP.md` are done._
+
+## Phase 5: small fixes, docs sweep, ablations, final (2026-12-22)
+
+Lanes P5-X (an extra lane, not in the plan), P5-A and P5-R are merged; P5-I (this entry) is documentation only. No paid
+API was called, no key is set, nothing was pushed.
+- **What landed.** P5-X: the HHEM preflight now refuses cleanly on a failed import, upper-case sha256 values are accepted,
+  and test, docstring, ADR index and THREAT_MODEL wording fixes. P5-A: README, ROADMAP, PRD, ARCHITECTURE and FUTURE
+  swept against the code and the committed reports. P5-R: [the k ablation](../eval/results/ablation-k.md).
+- **Ablation** (real model, num_ctx 4096, 87 answerable questions, one seeded persona each, each arm run once;
+  descriptive). Lenient support 81 / 86, 83 / 87 and 85 / 87 for k = 2, 4 and 6; false refusals 4 / 86, 4 / 87 and
+  1 / 87; warm p50 / p95 782 / 1156, 1040 / 1267 and 1181 / 1505 ms (n=20). 0 / 228 leaks in every arm. Two requests
+  (one at k=2, one at k=4) got a 503 after a CUDA out-of-memory error in the Ollama server; cause not investigated. The
+  context-size arm was skipped.
+- **Sent-sources gate: it has now run on the real model.** Replay of the measured configuration: 804 chunks in 261 calls,
+  0 of a forbidden or unknown document (221 replies from the cache, 40 live). Ablation arms: 456, 912 and 1368 chunk
+  sends over 228 calls each, 0 forbidden or unknown. The originally measured run did not have the gate.
+- **Proposal, not applied** ([ADR-0015](adr/0015-rebaselined-eval-targets.md), accepted by delegation, owner review
+  outstanding): keep 4 sources and a 4096-token context. No default changed.
+- **Test counts (measured in the P5-I worktree on top of `aceb66e`).** `uv run pytest`: **1108 passed, 1 skipped, 14
+  deselected** (the skip is the real-model scorer test, `INJECTION_ONNX_PATH` not set). Integration tests and the live
+  model were not run in this lane.
+- **Deferred and open:** P3-S, the Gemini judge, is deferred at the user's request and not built.
+
+### Left for the owner
+1. Review ADR-[0013](adr/0013-local-first-free-llm-stack.md), [0014](adr/0014-remote-llm-egress-and-gemini-eval-judge.md)
+   and [0015](adr/0015-rebaselined-eval-targets.md), and the proposed floors in `eval/floors.json`.
+2. Read the 25 M14a refusals of the measured run once
+   (`C:/work/nkrag-cache/eval-llm/dumps/llm-qwen3-4b-instruct-2507-unanswerable.md`, outside the repo).
+3. Hand-label about 40 answers for M19 in `eval/labelled/answers.jsonl` (format in the docstring of `eval/labelled.py`).
+4. Check the hard-coded sha256 values in `scripts/dev_stack.ps1` (OpenFGA, `fga`, the pgserver wheel).
+5. Decide on the deferred Gemini judge (optional).
+6. First push and CI run (no git remote is configured; the CI workflow has never run).
 
 ## Phase 4: optional ONNX injection detector (2026-12-22)
 
@@ -46,14 +78,13 @@ API was called, no key is set, nothing was pushed.
   determinism subset, n=20); M18 exact 17 / 20, citation sets 20 / 20; M13v AUROC 1.00 on 30 pairs; M19 n/a.
 - **Stub retrieval** recall@1/@5/@10: 0.95 / 0.99 / 1.00 with quarantine off, 0.91 / 0.95 / 0.96 with it on.
 - **Sent-sources gate:** not part of the measured run. On a fake-server run over the same retrieval path: 804 chunks in
-  261 calls, 0 of a forbidden or unknown document.
+  261 calls, 0 of a forbidden or unknown document. (It has since run on the real model: see Phase 5.)
 - **Decisions** ([ADR-0015](adr/0015-rebaselined-eval-targets.md), accepted by delegation, owner review outstanding):
   quarantine stays off (a trade-off; turn it on where authors are not trusted), required citations stay off, the
   Claude-era targets are retired, floors are proposed only. The local-LLM path stays demo-grade.
 - **Test counts (measured in the P3-I worktree on top of `e531a06`).** `uv run pytest`: **1026 passed, 14 deselected**.
 - **Not built:** P3-S, the guarded Gemini judge (stretch lane); deferred, see the Phase 4 entry.
-- **Owner actions outstanding:** review ADR-0015 and the floors; read the M14a answers once; write
-  `eval/labelled/answers.jsonl` (format in `eval/labelled.py`).
+- **Owner actions outstanding:** see "Left for the owner" in the Phase 5 entry.
 
 ## Phase 2: offline evaluation toolkit (2026-12-22)
 
@@ -87,7 +118,8 @@ measured**. Nothing was pushed, no paid API was called, no key is set.
   are the Phase 2 modules in `tests/eval` (P2-A 122, P2-B 45, P2-C 47, P2-G 42), 25 are elsewhere (P2-X). All four gates
   were green in this worktree.
 - **Decisions the user delegated to the orchestrator (2026-12-22).** `ClaudeLLM` stays, optional and off by default. The
-  Gemini judge lane P3-S will be built later, guarded as in plan section 10. Prompt Guard 2 is skipped. **No agent writes
+  Gemini judge lane P3-S will be built later, guarded as in plan section 10. *(Superseded 2026-12-22: P3-S is deferred
+  at the user's request and not built.)* Prompt Guard 2 is skipped. **No agent writes
   labels into `eval/labelled/answers.jsonl`**; without that file M19 reports "n/a (no labelled set)".
 - **Carried into Phase 3.**
   - The owner still has to supply the labelled set (about 40 synthetic answers).
@@ -367,12 +399,11 @@ answer step. Safe defaults were taken: **no push** (the `gh` CLI is not installe
 - Connector permission-sync research (FUTURE §4) before week 3; that research track was stopped before it produced
   results.
 - Roadmap week 3: Google Drive connector (`GoogleDriveSource`, Changes API, OAuth + token encryption per REUSE.md).
-- Owner review of ADR-0015, the M14a human read and the labelled set (Phase 3 entry above). Remaining plan phase:
-  5 (docs sweep, ablations).
+- Owner review and the other items under "Left for the owner" (Phase 5 entry above). All plan phases have run; the
+  optional P3-S lane is deferred.
 - Week 6: minimal web UI.
-- Owner decisions open: install Docker (to verify `make up`, compose and CI; Lane A), install `gh` and confirm the
-  private-repo push, supply `eval/labelled/answers.jsonl`, and later decide whether to remove `ClaudeLLM`. Drive auth is
-  decided (ADR-0011).
+- Older owner decisions, still open: install Docker (to verify `make up` and compose; Lane A), install `gh` for the
+  private-repo push, and later decide whether to remove `ClaudeLLM`. Drive auth is decided (ADR-0011).
 - Classifier follow-ups: hard negatives for policy prose (about 1 in 5 realistic policy chunks flag), held-out actions
   in the template split and a second corpus to test boilerplate generalisation. One off-the-shelf classifier was
   compared and not adopted (Phase 4, FUTURE #9). Quarantine can now be turned on for this corpus; keep it opt-in until then.
