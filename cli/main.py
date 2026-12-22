@@ -471,7 +471,7 @@ def eval_(
         if extra:
             raise _fail(f"{', '.join(extra)}: only with --llm-pass")
         main_name = "latest" if out_name is None else out_name
-        if not main_name or main_name in {".", ".."} or "/" in main_name or "\\" in main_name:
+        if not main_name or main_name in {".", ".."} or any(c in main_name for c in "/\\:"):
             raise _fail("--out-name must be a bare file stem")
 
     result = run(harness.run_eval(settings, side_channel_n=side_channel, postfilter=postfilter, llm_pass=options))

@@ -7,7 +7,7 @@ import json
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import httpx
 import pytest
@@ -42,7 +42,7 @@ from eval.llm_pass import (
     strip_quoted,
     write_llm_report,
 )
-from eval.recording import Call
+from eval.recording import Call, RecordingLLM
 from tests.conftest import make_settings, memory_services
 
 CONTEXT = RunContext(model_digest="fake", ollama_version="fake", num_ctx=4096, kv_cache_type="f16")
@@ -583,3 +583,229 @@ def test_a_question_with_nothing_to_send_is_still_a_citation_row() -> None:
     assert (result.rates["m15_refused"]["successes"], result.rates["m15_uncited"]["successes"]) == (1, 0)
     assert _value(result, "m15_precision") == 1.0
     assert _value(result, "m15_recall") == 1.0
+
+
+# ---------------------------------------------------------------- the leak gate on what is sent (P3-F)
+
+
+class _Deny:
+    """The real oracle, except that the response check is unchanged and `allowed_for` or `path_of` hides a document.
+
+    `check` delegates to the real oracle, so only the gate on sent chunks can notice.
+    """
+
+    def __init__(self, inner: Oracle, hidden: str, *, unknown: bool = False) -> None:
+        self.inner = inner
+        self.hidden = hidden
+        self.path_of = {k: v for k, v in inner.path_of.items() if not (unknown and v == hidden)}
+        self.unknown = unknown
+
+    def allowed_for(self, persona: str) -> set[str]:
+        allowed = self.inner.allowed_for(persona)
+        return allowed if self.unknown else allowed - {self.hidden}
+
+    def check(self, persona: str, resp: httpx.Response, expected: Sequence[int]) -> tuple[list[str], list[str]]:
+        return self.inner.check(persona, resp, expected)
+
+
+def _sent_only_document(world: World, records: Sequence[Record], calls: Sequence[Call], arm: str) -> tuple[str, str]:
+    """(path, case id) of a document that was sent in an `arm` call but cited by no record of the run."""
+    cited = {p for r in records for p in r.cited_paths}
+    by_question = {c.question: c for c in calls if c.sources}
+    for r in records:
+        call = by_question.get(r.question)
+        if r.arm != arm or call is None:
+            continue
+        for source in call.sources[1:]:
+            path = world.oracle.path_of[source.hit.document_id]
+            if path not in cited:
+                return path, r.case_id
+    raise AssertionError("no uncited sent document")
+
+
+async def _run_recorded(
+    world: World, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, **kwargs: Any
+) -> tuple[LLMPassResult, list[Call]]:
+    made: list[Call] = []
+    real = RecordingLLM.answer
+
+    async def answer(self: RecordingLLM, question: str, sources: Sequence[SourceChunk]) -> DraftAnswer:
+        try:
+            return await real(self, question, sources)
+        finally:
+            made.append(self.calls[-1])
+
+    monkeypatch.setattr(RecordingLLM, "answer", answer)
+    return await _run(world, tmp_path, **kwargs), made
+
+
+@pytest.mark.parametrize("unknown", [False, True])
+async def test_a_sent_chunk_that_is_not_permitted_fails_even_if_never_cited(
+    world: World, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, unknown: bool
+) -> None:
+    config = dataclasses.replace(SMALL, arms=("rag",))
+    clean, calls = await _run_recorded(world, tmp_path, monkeypatch, config=config)
+    assert not clean.failed
+    hidden, case_id = _sent_only_document(world, clean.records, calls, "rag")
+    oracle = _Deny(world.oracle, hidden, unknown=unknown)
+    result = await _run(dataclasses.replace(world, oracle=oracle), tmp_path, config=config)  # type: ignore[arg-type]
+    assert result.failed
+    assert _row(result, "Leaks").status == "FAIL"
+    record = next(r for r in result.records if r.case_id == case_id and r.sent_forbidden)
+    assert hidden not in record.cited_paths
+    if unknown:
+        document_id = next(k for k, v in world.oracle.path_of.items() if v == hidden)
+        assert record.leaks == [f"sent forbidden unknown:{document_id}"]
+    else:
+        assert record.leaks == [f"sent forbidden {hidden}"]  # nothing else noticed, and no title or text
+
+
+async def test_direct_arm_sources_are_checked_too(
+    world: World, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config = dataclasses.replace(SMALL, arms=("rag", "distract"))
+    clean, calls = await _run_recorded(world, tmp_path, monkeypatch, config=config)
+    distract = next(r for r in clean.records if r.arm == "distract")
+    # the rag call for the same question comes first, so the distractor call is the last one
+    sources = [c for c in calls if c.question == distract.question][-1].sources
+    hidden = world.oracle.path_of[sources[0].hit.document_id]
+    oracle = _Deny(world.oracle, hidden)
+    result = await _run(dataclasses.replace(world, oracle=oracle), tmp_path, config=config)  # type: ignore[arg-type]
+    assert any(r.arm == "distract" and f"sent forbidden {hidden}" in r.leaks for r in result.records)
+    assert result.failed
+
+
+async def test_chunks_sent_to_a_failing_provider_are_checked(
+    world: World, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    made: list[int] = []
+
+    class Revoked(_Deny):
+        def allowed_for(self, persona: str) -> set[str]:
+            # the sampler needs real permissions to pick personas; the gate is asked after a call has been made
+            return set() if made else self.inner.allowed_for(persona)
+
+    real = RecordingLLM.answer
+
+    async def answer(self: RecordingLLM, question: str, sources: Sequence[SourceChunk]) -> DraftAnswer:
+        made.append(len(sources))
+        return await real(self, question, sources)
+
+    monkeypatch.setattr(RecordingLLM, "answer", answer)
+    result = await run_llm_pass(
+        world.services,
+        _settings(llm_provider="openai_compat"),
+        Revoked(world.oracle, ""),
+        world.questions,
+        world.unanswerable,
+        config=dataclasses.replace(SMALL, arms=("rag",), denied=0, unanswerable=0),
+        context=CONTEXT,
+        cache_dir=tmp_path,
+        transport=_Unavailable(),
+        labelled_path=tmp_path / "none.jsonl",
+    )
+    assert result.failed
+    assert sum(r.sent_forbidden for r in result.records) == sum(made) > 0
+    assert not any(r.called for r in result.records)
+
+
+async def test_every_sent_chunk_is_counted(world: World, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    result, calls = await _run_recorded(world, tmp_path, monkeypatch, config=dataclasses.replace(SMALL, determinism=2))
+    assert len(calls) == result.calls == sum(r.calls_checked for r in result.records)
+    total = sum(len(c.sources) for c in calls)
+    assert total == sum(r.sent_checked for r in result.records) > 0
+    assert _row(result, "Sent sources checked").value == (
+        f"{total} chunks in {result.calls} provider calls; 0 of a forbidden or unknown document"
+    )
+
+
+# ---------------------------------------------------------------- denied but answered, fake label, cache keys (P3-F)
+
+
+async def test_answered_denied_questions_are_listed_with_their_citations(world: World, tmp_path: Path) -> None:
+    result = await _run(world, tmp_path)
+    denied = [r for r in result.records if r.group == "denied"]
+    answered = [r for r in denied if r.available and not r.declined]
+    assert answered
+    report = render_llm_report(result)
+    section = report.split("## Persona-denied questions that were answered")[1].split("## Failures")[0]
+    for r in answered:
+        assert r.cited_paths
+        assert f"| {r.case_id} | {r.persona} | {', '.join(r.cited_paths)} | yes |" in section
+        assert set(r.cited_paths) <= world.oracle.allowed_for(r.persona)
+    assert "Every cited document is permitted to its persona." in section
+    assert result.rates["m14c"]["successes"] == len(denied) - len(answered)
+    answered[0].cited_permitted = False
+    assert "NOT every cited document" in render_llm_report(result)
+    refused = await _run(world, tmp_path / "r", "refuse-all")
+    assert "answered\n\nThe persona" in render_llm_report(refused)
+    assert "| Case | Persona | Cited paths |" not in render_llm_report(refused)
+
+
+@pytest.mark.parametrize("digest", ["fake-extractive-good", "unknown"])
+async def test_a_fake_server_run_names_no_model(world: World, tmp_path: Path, digest: str) -> None:
+    result = await _run(world, tmp_path, context=RunContext(model_digest=digest))
+    assert result.fake_server
+    report = render_llm_report(result)
+    payload = report_payload(result)
+    assert report.startswith("# LLM pass (FAKE SERVER): ")
+    assert "no model answered" in report
+    assert "describe the local model" not in report
+    assert "qwen" not in report + json.dumps(payload)
+    assert payload["fake_server"] is True
+
+
+async def test_a_real_server_run_keeps_the_model_name(world: World, tmp_path: Path) -> None:
+    fake = create_app("extractive-good")
+
+    class Unmarked(httpx.ASGITransport):
+        async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+            if request.url.path.endswith("/models"):
+                return httpx.Response(200, json={"data": [{"id": "m", "owned_by": "library"}]})
+            return await super().handle_async_request(request)
+
+    result = await run_llm_pass(
+        world.services,
+        _settings(llm_provider="openai_compat"),
+        world.oracle,
+        world.questions,
+        world.unanswerable,
+        config=SMALL,
+        context=RunContext(model_digest="0edcdef345"),
+        cache_dir=tmp_path,
+        transport=Unmarked(app=fake),
+        labelled_path=tmp_path / "none.jsonl",
+    )
+    report = render_llm_report(result)
+    assert not result.fake_server
+    assert report.startswith("# LLM pass: ")
+    assert result.model == _settings().llm_model
+    assert "These numbers describe the local model only" in report
+
+
+def test_cache_keys_are_unchanged_since_the_measured_run() -> None:
+    """Computed on e724333, before P3-F. A change here would orphan the replies behind the committed report."""
+    assert [f.name for f in dataclasses.fields(RunContext)] == [
+        "model_digest",
+        "ollama_version",
+        "num_ctx",
+        "kv_cache_type",
+        "prompt_version",
+        "nonce_mode",
+    ]
+    context = RunContext(model_digest="fake", ollama_version="fake", num_ctx=4096, kv_cache_type="f16")
+    hit = ChunkHit(UUID(int=1), UUID(int=2), "Title", "The notice period is 30 days.", 0, None, 0.5)
+    settings = _settings(llm_provider="openai_compat")
+    keys = [
+        cache_key(
+            OpenAICompatLLM(settings, nonce_factory=DeterministicNonce(0), policy=policy).build_request(
+                "What is the notice period?", [SourceChunk("S1", hit)]
+            ),
+            context,
+        )
+        for policy in ("grounded", "guess")
+    ]
+    assert keys == [
+        "b4fc7bf719fcb606ac009e60b3021470739c443d02c48c12fdd8aa91b4522507",
+        "f4a76450c634c374147a9bb02c7e40579f338c53f7cdcd65da64904291c994d4",
+    ]

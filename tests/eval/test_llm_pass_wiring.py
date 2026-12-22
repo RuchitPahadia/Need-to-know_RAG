@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import importlib.util
 import json
 import os
@@ -556,3 +557,90 @@ def test_cli_llm_pass_needs_the_local_provider(cli_run: SimpleNamespace) -> None
 def test_cli_fails_on_a_failed_llm_gate(cli_run: SimpleNamespace) -> None:
     cli_run.rows.append({"name": "Leaks", "value": "1 / 2", "status": "FAIL"})
     assert cli_run.invoke("--llm-pass").exit_code == 1
+
+
+# ---------------------------------------------------------------- P3-F: aborted pass, preflight, report names
+
+
+@pytest.mark.parametrize("boom", [RuntimeError, KeyError])
+async def test_an_exception_in_the_llm_pass_keeps_the_main_report_and_fails(
+    fake_stack: None, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, boom: type[Exception]
+) -> None:
+    async def explode(*_a: Any, **_k: Any) -> None:
+        raise boom("secret chunk text")
+
+    monkeypatch.setattr(h, "run_llm_phase", explode)
+    run = await h.run_eval(
+        _settings(llm_provider="openai_compat"), side_channel_n=20, postfilter=False, llm_pass=h.LLMPassOptions()
+    )
+    assert run.failed
+    assert run.llm_pass is None
+    (row,) = [m for m in run.metrics if m.status == "FAIL"]
+    assert (row.name, row.value) == ("LLM pass aborted by an exception", boom.__name__)
+    md = h.write_report(run, tmp_path / "out", "x-main")
+    for written in (md, md.with_suffix(".json")):
+        body = written.read_text(encoding="utf-8")
+        assert "secret chunk text" not in body
+        assert "Recall@5" in body
+
+
+def test_cli_exits_non_zero_when_the_llm_pass_aborted(
+    cli_run: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def aborted(base: Settings, **_kwargs: Any) -> h.Run:
+        run = h.Run(
+            started="t",
+            git="g",
+            settings={
+                "strategy": "p",
+                "llm": "stub",
+                "embedder": "hash",
+                "documents": 1,
+                "questions": 1,
+                "personas": 1,
+            },
+        )
+        run.metrics.append(h.Metric("LLM pass aborted by an exception", "RuntimeError", "none", "FAIL"))
+        return run
+
+    monkeypatch.setattr(h, "run_eval", aborted)
+    result = cli_run.invoke("--llm-pass", "--out-name", "llm-x")
+    assert result.exit_code == 1
+    assert _files(cli_run.out) == ["llm-x-main.md"]
+
+
+@pytest.mark.parametrize("args", [("--out-name", "a:b"), ("--llm-pass", "--out-name", "a:b")])
+def test_cli_rejects_a_colon_in_the_report_name(cli_run: SimpleNamespace, args: tuple[str, ...]) -> None:
+    result = cli_run.invoke(*args)
+    assert result.exit_code == 1, result.output
+    assert "bare file stem" in result.output
+    assert list(cli_run.out.iterdir()) == []
+
+
+def test_write_report_rejects_a_colon(tmp_path: Path) -> None:
+    with pytest.raises(ValueError, match="bare file stem"):
+        h.write_report(h.Run(started="t", git="g", settings={}), tmp_path, "a:b")
+
+
+@pytest.mark.parametrize(
+    ("version", "content", "error"),
+    [("1.0.0", b"good", "onnxruntime >= 1.2.0"), ("1.2.0", b"altered", "sha256: model.onnx"), ("1.3.0", b"good", "")],
+)
+def test_hhem_preflight_verifies_the_pinned_hashes_and_the_runtime_version(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, version: str, content: bytes, error: str
+) -> None:
+    pin = SimpleNamespace(files={"model.onnx": hashlib.sha256(b"good").hexdigest()}, min_onnxruntime="1.2.0")
+    monkeypatch.setattr(h, "load_pin", lambda path: pin)
+    monkeypatch.setattr(importlib.util, "find_spec", lambda name: object())
+    real = importlib.import_module
+    monkeypatch.setattr(
+        importlib,
+        "import_module",
+        lambda name, *a: SimpleNamespace(__version__=version) if name == "onnxruntime" else real(name, *a),
+    )
+    (tmp_path / "model.onnx").write_bytes(content)
+    if error:
+        with pytest.raises(ValueError, match=error):
+            h.check_groundedness("hhem", tmp_path)
+    else:
+        h.check_groundedness("hhem", tmp_path)
