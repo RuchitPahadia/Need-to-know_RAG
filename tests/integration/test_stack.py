@@ -60,7 +60,10 @@ def _prepare_database() -> None:
 
 async def _open(**overrides: object) -> tuple[Services, Settings]:
     _prepare_database()
-    settings = make_settings(database_url=DATABASE_URL, openfga_api_url=OPENFGA_API_URL, **overrides)
+    # No store id: init_authz_store reuses the one it is given, and an exported .env.local names the application's.
+    settings = make_settings(
+        database_url=DATABASE_URL, openfga_api_url=OPENFGA_API_URL, openfga_store_id=None, **overrides
+    )
     store_id, model_id = init_authz_store(settings, name="nkrag-test")
     settings = make_settings(
         database_url=DATABASE_URL,
