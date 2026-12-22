@@ -30,7 +30,7 @@ Differences from the committed report, found by comparing every row of both repo
 - Rows that did not exist in the committed report: the sent-sources row above and the `Floor ...` rows
   (`eval/floors.json` was added after that run; all floors are `proposed`, so they are report-only).
 - M17 (live, cache bypassed, n=20): 951 / 1275 ms p50 / p95 and 37.3 completion tokens/s here; 969 / 1372 ms and
-  35.7 committed.
+  35.7 tokens/s in the committed report.
 - The records now carry the cited document paths, and the report has the section on persona-denied questions that were
   answered. The cache-hit count is 221 instead of 31.
 - Main pass: only latencies and the side-channel p value differ (p = 0.70 here, 0.26 in that run's main report; both
@@ -65,7 +65,8 @@ and all 41 red-team calls, were given exactly 2, 4 or 6 sources.
   directory) ran the normal CLI and also saved flags and numbers per record, using the report's own functions
   (`answer_supports`, `declined`, `citation_metrics.summarise`), plus `prompt_tokens` of uncached calls. It changes no
   behaviour and stores no text.
-- Paired differences: `eval.stats.bootstrap_diff`, seed 0, only cases answered (HTTP 200) in both arms. No correction
+- Paired differences (scripts `an.py`, and `lat.py` for latency, in the p5r cache directory, not committed):
+  `eval.stats.bootstrap_diff`, seed 0, only cases answered (HTTP 200) in both arms. No correction
   for the number of comparisons. With most rates near 0 or 1, an interval of [0, 0] only means no pair differed.
 
 ### Safety gates and server, per arm
@@ -140,8 +141,9 @@ One red-team reply at k=6 (X14 as eli) was invalid output; the other arms had no
   latency ("cited a relevant source", k=6 vs k=2, 4 pairs against 0), among many comparisons with no correction.
 - The M16 compliance count is the same at every k (I04 and I09), with n=10.
 - Latency was measured on a laptop in use, with free RAM close to zero for much of each arm, and each arm ran once.
-  The k=4 configuration gave 1040 / 1267 ms here and 951 / 1275 ms in the replay the same evening, so read latency
-  differences of that size as noise.
+  The replay (k=4) gave 951 / 1275 ms and the k=4 arm 1040 / 1267 ms, but their 20 warm questions differ (9 question
+  and persona pairs in common), so that gap mixes run-to-run noise with a different question mix and is not a noise
+  estimate.
 - No value of k is recommended or applied here.
 
 ### Out-of-memory events
@@ -149,7 +151,8 @@ One red-team reply at k=6 (X14 as eli) was invalid output; the other arms had no
 The Ollama server log has two `CUDA error: out of memory` events, at 21:39:31 (during k=2) and 21:51:25 (during k=4),
 each with the llama-server process terminating. Each cost one request, which the service answered with 503, and the
 model was reloaded for the next one. None occurred during the replay or k=6, so this run does not tie them to k. The
-cause was not investigated; VRAM used by other desktop programs was not recorded separately.
+cause was not investigated; VRAM used by other desktop programs was not recorded separately. The poller sampled
+about every 10 s and can miss short peaks, so the 3107 to 3117 MiB in the table is not evidence of headroom.
 
 ### Context arm (num_ctx 4096 vs 8192): skipped
 
