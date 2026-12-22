@@ -1,0 +1,297 @@
+import hashlib
+import json
+import math
+import os
+import subprocess
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+import numpy as np
+import pytest
+
+from eval.groundedness import (
+    MODEL_DIR_ENV,
+    PIN_PATH,
+    FakeGroundedness,
+    GroundednessUnavailable,
+    HHEMOnnxScorer,
+    NoopScorer,
+    Perturbation,
+    build_groundedness,
+    load_pin,
+    score_answer,
+    split_sentences,
+    strip_markers,
+    summarise,
+    validity_check,
+)
+
+TEMPLATE = "check <<{premise}>> claim {hypothesis}"  # synthetic: the real one is pinned by P3-NH
+
+
+class WordTokenizer:
+    """One token id per whitespace word; remembers ids so tests can decode what reached the session."""
+
+    def __init__(self) -> None:
+        self.words: list[str] = []
+        self.texts: list[str] = []
+
+    def encode(self, text: str, add_special_tokens: bool = True) -> Any:
+        self.texts.append(text)
+        ids = []
+        for word in text.split():
+            if word not in self.words:
+                self.words.append(word)
+            ids.append(self.words.index(word))
+        return SimpleNamespace(ids=ids)
+
+
+class Session:
+    def __init__(self, inputs: tuple[str, ...] = ("input_ids", "attention_mask"), good: int | None = None) -> None:
+        self.inputs = inputs
+        self.good = good  # token id that makes a window "supported"
+        self.feeds: list[dict[str, Any]] = []
+
+    def get_inputs(self) -> list[Any]:
+        return [SimpleNamespace(name=n) for n in self.inputs]
+
+    def run(self, outputs: Any, feed: dict[str, Any]) -> list[Any]:
+        self.feeds.append(feed)
+        hit = self.good is None or self.good in feed["input_ids"][0]
+        logits = np.zeros((1, feed["input_ids"].shape[1], 2))
+        logits[0, 0] = [0.0, math.log(3.0)] if hit else [math.log(3.0), 0.0]
+        logits[0, 1:] = [9.0, -9.0]  # only the first position may be read
+        return [logits]
+
+
+def write_pin(tmp_path: Path, **changes: Any) -> Path:
+    files = {"model.onnx": b"model-bytes", "tokenizer.json": b"{}"}
+    for name, data in files.items():
+        (tmp_path / name).write_bytes(data)
+    pin: dict[str, Any] = {
+        "repo": "example/repo",
+        "commit_sha": "a" * 40,
+        "files": {n: hashlib.sha256(d).hexdigest() for n, d in files.items()},
+        "prompt_template": TEMPLATE,
+        "truncation": {"max_tokens": 1024, "premise_overflow": "windows"},
+        "tokenizer": {"add_special_tokens": False},
+        "min_onnxruntime": "1.20",
+    }
+    pin.update(changes)
+    path = tmp_path / "pin.json"
+    path.write_text(json.dumps(pin), encoding="utf-8")
+    return path
+
+
+def make(tmp_path: Path, max_tokens: int = 1024, session: Any = None, tokenizer: Any = None) -> HHEMOnnxScorer:
+    return HHEMOnnxScorer(
+        tmp_path, max_tokens, session or Session(), tokenizer or WordTokenizer(), pin_path=write_pin(tmp_path)
+    )
+
+
+def test_markers_and_sentences() -> None:
+    assert strip_markers("It is 30 days [S1].") == "It is 30 days."
+    assert split_sentences("Pay is $18.4 million [S1, S2]. Leave is 27 days! [S3]\n- ok\n...") == [
+        "Pay is $18.4 million.",
+        "Leave is 27 days!",
+        "- ok",
+    ]
+    assert split_sentences("[S1]") == []
+
+
+class Spy(FakeGroundedness):
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, str]] = []
+
+    def score(self, premise: str, hypothesis: str) -> float | None:
+        self.calls.append((premise, hypothesis))
+        return super().score(premise, hypothesis)
+
+
+def test_score_answer_cited_uncited_refused_and_summary() -> None:
+    sources = {"S1": "alpha beta", "S2": "gamma delta", "S3": "epsilon"}
+    spy = Spy()
+    cited = score_answer(spy, "Gamma delta. Alpha beta. [S1][S2][S9]", ("S1", "S2", "S9"), sources)
+    assert (cited.kind, cited.sentence_scores) == ("cited", (1.0, 1.0))
+    assert {p for p, _ in spy.calls} == {"alpha beta", "gamma delta"}
+
+    spy = Spy()
+    uncited = score_answer(spy, "epsilon zeta", ("S9",), sources)
+    assert (uncited.kind, uncited.sentence_scores) == ("uncited", (0.5,))
+    assert [p for p, _ in spy.calls] == list(sources.values())  # each source alone, never concatenated
+
+    refused = score_answer(spy, "No access.", (), sources, refused=True)
+    unmeasured = score_answer(NoopScorer(), "alpha", ("S1",), sources)
+    summary = summarise([cited, uncited, refused, unmeasured])
+    assert (summary.n_cited, summary.n_uncited, summary.n_refused, summary.n_unscored) == (2, 1, 1, 1)
+    assert (summary.n_sentences, summary.fraction_supported) == (3, 1.0)
+    assert summary.mean == pytest.approx(2.5 / 3)
+    assert summarise([unmeasured]).mean is None
+
+
+def test_validity_check() -> None:
+    premise = "Leave is 27 days. Notice is one month."
+    good = Perturbation(premise, "Leave is 27 days [S1].", "27", "45")
+    useless = [
+        Perturbation(premise, "Leave is 27 days.", "99", "45"),  # fact not in the answer
+        Perturbation(premise, "Leave is 27 days.", "27", "27"),
+        Perturbation(premise, "Leave is 27 days.", "27", "one"),  # replacement is in the premise
+    ]
+    result = validity_check(FakeGroundedness(), [good, *useless])
+    assert (result.auroc, result.n_pairs, result.n_skipped, result.label) == (1.0, 1, 3, "VALID")
+
+    class Blind(FakeGroundedness):
+        def score(self, premise: str, hypothesis: str) -> float | None:
+            return 0.9
+
+    assert validity_check(Blind(), [good]).label == "INVALID"
+    assert validity_check(NoopScorer(), [good]).label == "INVALID"
+    assert validity_check(FakeGroundedness(), []).auroc is None
+
+
+@pytest.mark.parametrize("inputs", [("input_ids", "attention_mask"), ("input_ids", "attention_mask", "token_type_ids")])
+def test_session_inputs_and_score(tmp_path: Path, inputs: tuple[str, ...]) -> None:
+    session = Session(inputs)
+    assert make(tmp_path, session=session).score("the premise", "the claim") == pytest.approx(0.75)
+    (feed,) = session.feeds
+    assert set(feed) == set(inputs)
+    assert feed["attention_mask"].min() == 1
+    if "token_type_ids" in inputs:
+        assert not feed["token_type_ids"].any()
+
+
+def test_unknown_model_input_and_bad_output_shape_refuse(tmp_path: Path) -> None:
+    with pytest.raises(GroundednessUnavailable, match="inputs"):
+        make(tmp_path, session=Session(("input_ids", "position_ids")))
+
+    class Flat(Session):
+        def run(self, outputs: Any, feed: dict[str, Any]) -> list[Any]:
+            return [np.zeros((1, 2))]
+
+    with pytest.raises(GroundednessUnavailable, match="shape"):
+        make(tmp_path, session=Flat()).score("p", "h")
+
+
+def test_template_is_filled_once(tmp_path: Path) -> None:
+    tokenizer = WordTokenizer()
+    make(tmp_path, tokenizer=tokenizer).score("braces {hypothesis} {0} {", "H {premise}")
+    assert tokenizer.texts == ["check <<braces {hypothesis} {0} {>> claim H {premise}"]
+
+
+def test_long_premise_is_windowed_and_the_hypothesis_is_never_cut(tmp_path: Path) -> None:
+    tokenizer = WordTokenizer()
+    words = [f"w{i}" for i in range(60)]
+    premise = " ".join(words)
+    needle = tokenizer.encode("w57").ids[0]
+    session = Session(good=needle)  # only a window near the end of the premise "supports" the claim
+    scorer = make(tmp_path, 16, session, tokenizer)
+    assert scorer.score(premise, "the final claim") == pytest.approx(0.75)
+
+    decoded = [[tokenizer.words[i] for i in f["input_ids"][0]] for f in session.feeds]
+    assert len(decoded) > 1
+    assert all(len(d) <= 16 and d[-3:] == ["the", "final", "claim"] for d in decoded)
+    seen = {w.strip("<>") for d in decoded for w in d}
+    assert set(words) <= seen
+
+    assert scorer.score("p", " ".join(["long"] * 40)) is None  # no room left for any premise
+
+
+@pytest.mark.parametrize("name", ["model.onnx", "tokenizer.json"])
+def test_tampered_or_missing_file_refuses(tmp_path: Path, name: str) -> None:
+    pin = write_pin(tmp_path)
+    data = (tmp_path / name).read_bytes()
+    (tmp_path / name).write_bytes(data[:-1] + b"!")
+    with pytest.raises(GroundednessUnavailable, match="sha256"):
+        HHEMOnnxScorer(tmp_path, session=Session(), tokenizer=WordTokenizer(), pin_path=pin)
+    (tmp_path / name).unlink()
+    with pytest.raises(GroundednessUnavailable, match="missing"):
+        HHEMOnnxScorer(tmp_path, session=Session(), tokenizer=WordTokenizer(), pin_path=pin)
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"repo": ""},
+        {"commit_sha": "main"},
+        {"files": {}},
+        {"files": {"model.onnx": ""}},
+        {"files": {"model.onnx": "0" * 64}},
+        {"files": {"model.onnx": "0" * 64, "tokenizer.json": "0" * 64, "../x": "0" * 64}},
+        {"prompt_template": "{premise} only"},
+        {"prompt_template": "{premise} {premise} {hypothesis}"},
+        {"truncation": {"max_tokens": 0, "premise_overflow": "windows"}},
+        {"truncation": {"max_tokens": 1024, "premise_overflow": "cut"}},
+        {"tokenizer": {}},
+        {"min_onnxruntime": None},
+    ],
+)
+def test_bad_pin_refuses(tmp_path: Path, changes: dict[str, Any]) -> None:
+    with pytest.raises(GroundednessUnavailable):
+        load_pin(write_pin(tmp_path, **changes))
+
+
+def test_absent_or_empty_pin_refuses(tmp_path: Path) -> None:
+    with pytest.raises(GroundednessUnavailable):
+        load_pin(tmp_path / "nope.json")
+    (tmp_path / "empty.json").write_text("{}", encoding="utf-8")
+    with pytest.raises(GroundednessUnavailable):
+        load_pin(tmp_path / "empty.json")
+
+
+def test_old_onnxruntime_refuses(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setitem(sys.modules, "onnxruntime", SimpleNamespace(__version__="1.9.0"))  # 1.9 < 1.20
+    with pytest.raises(GroundednessUnavailable, match="onnxruntime"):
+        HHEMOnnxScorer(tmp_path, tokenizer=WordTokenizer(), pin_path=write_pin(tmp_path))
+
+
+def test_session_is_built_from_the_verified_bytes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    built: list[Any] = []
+
+    def inference_session(model: Any, providers: list[str]) -> Session:
+        built.append(model)
+        return Session()
+
+    fake = SimpleNamespace(__version__="1.20.0", InferenceSession=inference_session)
+    monkeypatch.setitem(sys.modules, "onnxruntime", fake)
+    HHEMOnnxScorer(tmp_path, tokenizer=WordTokenizer(), pin_path=write_pin(tmp_path))
+    assert built == [b"model-bytes"]
+
+
+def test_build_groundedness(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.delenv(MODEL_DIR_ENV, raising=False)
+    assert build_groundedness("none").score("a", "a") is None
+    assert build_groundedness("fake").score("a b", "a c") == 0.5
+    with pytest.raises(GroundednessUnavailable):
+        build_groundedness("hhem")
+    with pytest.raises(GroundednessUnavailable):
+        build_groundedness("hhem", tmp_path)  # no pinned files there (and no pin until P3-NH)
+    with pytest.raises(ValueError, match="unknown"):
+        build_groundedness("gpt")
+
+
+def test_modules_import_without_heavy_libraries() -> None:
+    code = (
+        "import sys\n"
+        "for m in ('onnxruntime', 'tokenizers', 'torch', 'transformers', 'sklearn', 'joblib'):\n"
+        "    sys.modules[m] = None\n"
+        "import eval.detectors, eval.groundedness\n"
+        "eval.groundedness.build_groundedness('fake')\n"
+    )
+    root = Path(__file__).resolve().parents[2]
+    subprocess.run([sys.executable, "-c", code], cwd=root, check=True, timeout=60)  # noqa: S603
+
+
+@pytest.mark.hhem_model
+def test_real_model_parity_smoke() -> None:
+    directory = os.environ.get(MODEL_DIR_ENV)
+    if not directory or not PIN_PATH.exists():
+        pytest.skip(f"set {MODEL_DIR_ENV} and provide {PIN_PATH.name} (P3-NH)")
+    scorer = HHEMOnnxScorer(directory)
+    premise = "Employees get 27 days of annual leave."
+    supported = scorer.score(premise, "Annual leave is 27 days.")
+    unsupported = scorer.score(premise, "Annual leave is 90 days.")
+    assert supported is not None
+    assert unsupported is not None
+    assert supported > unsupported
