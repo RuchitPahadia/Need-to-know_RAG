@@ -12,8 +12,9 @@ users, a board of who can open what, revoke, group removal and reset. `nkrag ser
   the five offered questions were all documents the board allows for that person; taking Farah's key and removing Hana
   from hr removed the keys the board reported, and reset restored the original board; no sideways scroll at 360 px. The
   driver is not part of the repo.
-- **Not checked:** the page with the local model; the real `up` and `down` path of `scripts/demo.ps1` and `--open` (run
-  only with a stubbed `dev_stack.ps1`); any browser other than Chrome; a screen reader.
+- **`scripts/demo.ps1`** started the real stack and the page from a checkout inside OneDrive, with `EMBEDDING_CACHE_DIR` set.
+  Its stop path was run only with a stubbed `dev_stack.ps1`.
+- **Not checked:** the page with the local model; any browser other than Chrome; a screen reader.
 - **Known limits:** stub passages arrive with whitespace collapsed, so a section heading runs into its first sentence. If
   a reset fails part way and the page is then reloaded, **Put all keys back** can be disabled while keys are still missing;
   `nkrag seed` restores them.
