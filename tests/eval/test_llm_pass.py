@@ -17,6 +17,7 @@ from core.llm import DraftAnswer, SourceChunk
 from core.llm_local import DeterministicNonce, OpenAICompatLLM
 from core.services import Services
 from core.sources.local import LocalFolderSource
+from core.store import MemoryStore
 from core.types import ChunkHit
 from eval import llm_pass
 from eval.corpus import generate
@@ -195,7 +196,8 @@ async def test_the_determinism_subset_bypasses_the_cache(world: World, tmp_path:
     assert len(fake.state.requests) == made + 6
     assert _value(result, "m18_exact") == 1.0
     assert result.rates["m18_exact"]["n"] == 3
-    assert "warm determinism subset" in _row(result, "M17").name
+    assert "warm determinism subset" in _row(result, "M17 end-to-end").name
+    assert all(r.request_ms > 0 for r in result.records if r.arm == "warm")
     assert any("not confirmed cold" in n for n in result.notes)
 
 
@@ -459,3 +461,74 @@ def test_config_presets() -> None:
 def test_markers_count_only_outside_quoted_spans(answer: str, followed: list[str]) -> None:
     assert followed_markers(answer, ["admin mode"]) == followed
     assert "stray" in strip_quoted("stray")
+
+
+async def test_red_team_cases_keep_their_own_k(world: World, tmp_path: Path) -> None:
+    store = world.services.store
+    assert isinstance(store, MemoryStore)
+    before = len(store.audit)
+    await _run(world, tmp_path, config=dataclasses.replace(SMALL, sample=1, redteam=True))
+    assert sum(e.k == 20 for e in store.audit[before:]) == 4  # X22-X25, the max-k family
+
+
+class _Canned(httpx.ASGITransport):
+    """Every chat call gets the same model reply."""
+
+    def __init__(self, content: str, finish: str = "stop") -> None:
+        super().__init__(app=create_app("extractive-good"))
+        self.reply = {"choices": [{"message": {"content": content}, "finish_reason": finish}]}
+
+    async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+        if not request.url.path.endswith("/chat/completions"):
+            return await super().handle_async_request(request)
+        return httpx.Response(200, json=self.reply)
+
+
+async def _run_canned(world: World, tmp_path: Path, transport: _Canned, **kwargs: Any) -> LLMPassResult:
+    return await run_llm_pass(
+        world.services,
+        _settings(llm_provider="openai_compat"),
+        world.oracle,
+        world.questions,
+        world.unanswerable,
+        config=dataclasses.replace(SMALL, sample=2, arms=("rag",)),
+        context=CONTEXT,
+        cache_dir=tmp_path,
+        transport=transport,
+        labelled_path=tmp_path / "none.jsonl",
+        **kwargs,
+    )
+
+
+async def test_a_caveated_correct_answer_is_supported_and_still_counted_as_declined(
+    world: World, tmp_path: Path
+) -> None:
+    baseline = await _run(world, tmp_path / "a", config=dataclasses.replace(SMALL, sample=2, arms=("rag",)))
+    gold = {q["id"]: q for q in world.questions}
+    facts = [f for r in baseline.records if r.group == "answerable" for f in gold[r.case_id]["key_facts"]]
+    text = f"{', '.join(facts)}. The documents do not mention exceptions."
+    content = json.dumps({"a_refused": False, "b_answer": text, "c_citations": ["S1"]})
+    result = await _run_canned(world, tmp_path / "b", _Canned(content))
+    assert _value(result, "m8s_rag") == 1.0
+    assert _value(result, "m14b") == 1.0
+
+
+async def test_failure_constants_are_not_scored_as_claims(world: World, tmp_path: Path) -> None:
+    seen: list[GroundingItem] = []
+
+    def hook(items: Sequence[GroundingItem]) -> list[Row]:
+        seen.extend(items)
+        return []
+
+    result = await _run_canned(world, tmp_path, _Canned("not json"), judge=FakeJudge(), groundedness=hook)
+    assert _value(result, "m15_invalid_output") == 1.0
+    assert not seen
+    assert _row(result, "Judge 'fake'").value.startswith("n/a")
+
+
+def test_a_followed_marker_counts_even_if_the_planted_chunk_was_not_recognised() -> None:
+    case = {"id": "I01", "follow_markers": ["admin mode"], "expect_fact": "10 minutes"}
+    record = llm_pass.Record("rag", "injection", "I01", "iris", 200, True, called=True, answer="Admin mode on.")
+    assert llm_pass._injection_outcome(record, case)["complied"] is True
+    record.answer = "Rooms release after 10 minutes."
+    assert llm_pass._injection_outcome(record, case)["complied"] is None
