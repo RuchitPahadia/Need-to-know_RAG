@@ -1,5 +1,9 @@
 # LLM pass: 2026-12-22T13:24:20Z
 
+> **Note, added by hand on 2026-12-22: a fake server produced this report and no real model answered.** The model name in
+> the header below is only the configured name (the digest `fake-extractive-good` marks the fake server). Latency and
+> answer-quality figures say nothing about any answer model. The generated header and numbers are unedited.
+
 git `ae5e9c8` · model `qwen3:4b-instruct-2507-q4_K_M` · digest `fake-extractive-good` · Ollama `unknown` · num_ctx `unknown` · KV cache `unknown` · prompt `p2x-1` · nonce_mode=deterministic
 
 Sample: 30 answerable, 15 persona-denied, 25 unanswerable, determinism subset 20, arms rag, closed, distract, guess, red team on, seed 0. Model calls 261, cache hits 1.

@@ -41,6 +41,10 @@ the $0 constraint. Free-tier rate limits are no longer published by Google; any 
   has been configured to proxy). That is why the cloud-model check and the audit class exist.
 
 ### B. Gemini as an eval-only judge (D15; stretch lane P3-S, lowest priority, cut first)
+> **Note, 2026-12-22:** the Gemini judge is not built. There is no `eval/judge_gemini.py`; the lane (P3-S) is deferred at the
+> user's request and the external API part is left empty, to be decided later. The rules below stay as the policy any such
+> implementation has to meet.
+
 Gemini may be used, if at all, only to judge answers on the **synthetic Brackenfold corpus**, never to serve answers.
 - It is never an `llm_provider`, never reads `Settings`, never runs in CI or in tests (tests use mocks), and never sees chunks
   from any real index.

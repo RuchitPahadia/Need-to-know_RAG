@@ -65,8 +65,9 @@ These are the decisions D1-D16, D18 and D19 of the plan; D17 is stated separatel
 - **D10. Prompt hardening for small models:** policy in the system message, documents wrapped in per-request-nonce delimiters
     with delimiter characters neutralised, question after the documents plus a one-line reminder, a "possibly contains
     instructions, quote only" marker for chunks with `injection_score >= 0.5` that reach the model. Effectiveness is
-    **measured (M16), not assumed**. **Until ADR-0015 is written the local-LLM path is demo-grade**, and a structured warning is
-    emitted when `llm_provider != stub` and `injection_quarantine=False`.
+    **measured (M16), not assumed**. **The local-LLM path is demo-grade**: [ADR-0015](0015-rebaselined-eval-targets.md) reports
+    the measurement and keeps that label (updated 2026-12-22). A structured warning is emitted when `llm_provider != stub` and
+    `injection_quarantine=False`.
 - **D11. The main eval pass always uses `StubLLM`** with pinned settings (a settings copy that forces
     `llm_provider="stub"` feeds all three `assemble()` calls). Recall@k (M2) is computed from citation order, which equals retrieval
     rank only because the stub cites every source in rank order, and M6/M10-M12 need determinism and speed. The configured
@@ -130,7 +131,7 @@ scorer. No step requires a paid key, and none is recommended.
 - Harder: a 4B local model may be worse than the no-documents baseline, cite wrong-but-valid handles or follow embedded
   instructions more readily than a large hosted one. The schema guarantees shape only. The leak invariant holds regardless
   (handles, sanitiser, authz gates, loopback), but answer quality and injection compliance are **measured, not assumed**, and
-  the local path is demo-grade until ADR-0015.
+  the local path is demo-grade; ADR-0015 has since measured it and keeps that label.
 - Not mitigated, only documented: the timing gap between a zero-hit query (instant) and an LLM-backed one (seconds)
   (THREAT_MODEL T6), and the single LLM slot.
 - Watch: the Ollama tag is mutable; the ONNX models are single-author exports; the Windows stand-in is unverified native

@@ -83,8 +83,11 @@ class OnnxConfig:
                 raise ValueError(f"ONNX scorer {field} must be an integer in [{low}, {high}]")
         for field in ("model_sha256", "tokenizer_sha256"):
             value = getattr(self, field)
+            if isinstance(value, str):  # PowerShell's Get-FileHash prints upper case
+                value = value.lower()
+                object.__setattr__(self, field, value)
             if value is not None and (not isinstance(value, str) or not _HEX64.fullmatch(value)):
-                raise ValueError(f"ONNX scorer {field} must be 64 lower-case hex characters")
+                raise ValueError(f"ONNX scorer {field} must be 64 hex characters")
 
 
 def load_config(path: Path) -> OnnxConfig:

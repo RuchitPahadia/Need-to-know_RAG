@@ -1,7 +1,8 @@
 # Architecture Decision Records
 
 Short records of decisions that are expensive to reverse. Template: [0000-template.md](0000-template.md).
-Status is one of: Proposed, Accepted, Superseded by NNNN; an Accepted ADR may add "amended by NNNN".
+Status is one of: Proposed, Accepted, Superseded by NNNN; an Accepted ADR may add "amended by NNNN", or say that it was
+accepted by delegation with the owner's review still outstanding.
 
 | ADR | Decision | Status |
 |---|---|---|
@@ -19,3 +20,4 @@ Status is one of: Proposed, Accepted, Superseded by NNNN; an Accepted ADR may ad
 | [0012](0012-llm-answer-step-stub-default-claude-opt-in.md) | LLM answer step stays stub by default; Claude opt-in, unverified this sprint | Superseded by [0013](0013-local-first-free-llm-stack.md) |
 | [0013](0013-local-first-free-llm-stack.md) | Local-first, free LLM stack: `openai_compat` provider, no paid key anywhere; supersedes 0012, amends 0007 | Accepted |
 | [0014](0014-remote-llm-egress-and-gemini-eval-judge.md) | Remote LLM egress policy (loopback-only by default) and the guarded, eval-only Gemini judge | Accepted |
+| [0015](0015-rebaselined-eval-targets.md) | Re-baselined eval targets for the local model: old targets retired, floors proposed only, no default changed | Accepted by delegation on 2026-12-22, owner review outstanding |
