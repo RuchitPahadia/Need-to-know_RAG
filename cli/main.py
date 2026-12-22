@@ -510,9 +510,8 @@ def serve(host: str = "127.0.0.1", port: int = 8000) -> None:
 
 async def _demo(settings: Settings, port: int, open_browser: bool) -> None:
     """Check the stack first, so a failure is one line and not a traceback from the server's startup."""
-    import uvicorn
-
     import psycopg
+    import uvicorn
 
     from api.demo import DemoRefused, check_sample_only, create_demo_app
     from core.authz import AuthzUnavailable
