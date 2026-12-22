@@ -42,13 +42,14 @@ def check_llm_endpoint(
         raise ValueError("LLM_BASE_URL must not contain a query or fragment")
     try:
         url = httpx.URL(base_url)
+        raw_host = url.host  # decodes IDNA lazily: a bad label raises here, and its message echoes the hostname
     except (httpx.InvalidURL, ValueError):
         raise ValueError("LLM_BASE_URL is not a valid URL") from None
     if url.scheme not in ("http", "https"):
         raise ValueError("LLM_BASE_URL must use http or https")
     if url.userinfo:
         raise ValueError("LLM_BASE_URL must not embed credentials")
-    host = url.host.lower().rstrip(".")
+    host = raw_host.lower().rstrip(".")
     if not host:
         raise ValueError("LLM_BASE_URL has no host")
     if any(host == d or host.endswith("." + d) for d in BLOCKED_LLM_DOMAINS):

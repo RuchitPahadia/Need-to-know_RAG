@@ -176,6 +176,20 @@ def test_validation_errors_never_echo_the_url_or_key() -> None:
     assert "sk-very-secret" not in text
 
 
+def test_idna_failures_never_echo_the_hostname() -> None:
+    # httpx decodes the host lazily; the IDNA error message embeds the offending label.
+    host = "xn--localhost-9m2e.com"
+    with pytest.raises(ValueError, match="not a valid URL") as exc:
+        check_llm_endpoint(f"http://{host}", model="m")
+    assert str(exc.value) == "LLM_BASE_URL is not a valid URL"
+    assert exc.value.__cause__ is None
+    assert exc.value.__suppress_context__
+    with pytest.raises(ValidationError) as verr:
+        s(llm_base_url=f"http://{host}")
+    assert host not in str(verr.value)
+    assert "localhost" not in str(verr.value)
+
+
 def test_env_local_in_project_root_is_ignored_without_env_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     (tmp_path / ".env.local").write_text("LLM_PROVIDER=openai_compat\n", encoding="utf-8")
     monkeypatch.chdir(tmp_path)
