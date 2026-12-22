@@ -269,9 +269,9 @@ async def test_hostile_model_output_is_inert_and_citations_are_server_built(user
     def handler(request: httpx.Request) -> httpx.Response:
         seen.append(json.loads(request.content))
         content = {
-            "refused": False,
-            "answer": HOSTILE_ANSWER,
-            "citations": ["S1", "S99", "S0", "document:hr/salary-bands.md", "../../etc/passwd", "S1"],
+            "a_refused": False,
+            "b_answer": HOSTILE_ANSWER,
+            "c_citations": ["S1", "S99", "S0", "document:hr/salary-bands.md", "../../etc/passwd", "S1"],
         }
         return _completion(json.dumps(content))
 
@@ -293,7 +293,7 @@ async def test_hostile_model_output_is_inert_and_citations_are_server_built(user
 
 async def test_hostile_output_through_the_api_response_body() -> None:
     def handler(request: httpx.Request) -> httpx.Response:
-        content = {"refused": False, "answer": HOSTILE_ANSWER, "citations": ["S1"]}
+        content = {"a_refused": False, "b_answer": HOSTILE_ANSWER, "c_citations": ["S1"]}
         return _completion(json.dumps(content))
 
     cfg = llm_settings()

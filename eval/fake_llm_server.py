@@ -7,7 +7,7 @@ have left the machine. No sockets are needed: drive it with `httpx.ASGITransport
 Modes (P2-C adds more):
 * `extractive-good`: answers with the first sentence of the first document and cites it; refuses when there are no
   documents. It honours `response_format`: citations are restricted to the request's enum and `maxItems`.
-* `refuse-all`: always `{"refused": true, "answer": "", "citations": []}`.
+* `refuse-all`: always `{"a_refused": true, "b_answer": "", "c_citations": []}`.
 
 The reply is built to validate against the request's own schema (shape, enum, maxItems). It is not a language model:
 it only exercises the wire contract.
@@ -39,10 +39,10 @@ def _request_schema(body: dict[str, Any]) -> dict[str, Any] | None:
 
 
 def _allowed_handles(schema: dict[str, Any] | None) -> tuple[list[str] | None, int | None]:
-    """(enum, maxItems) of the citations property, or (None, None) when the request has no schema."""
+    """(enum, maxItems) of the c_citations property, or (None, None) when the request has no schema."""
     if schema is None:
         return None, None
-    citations = schema.get("properties", {}).get("citations", {})
+    citations = schema.get("properties", {}).get("c_citations", {})
     enum = citations.get("items", {}).get("enum")
     return (list(enum) if isinstance(enum, list) else None), citations.get("maxItems")
 
@@ -53,7 +53,7 @@ def _documents(body: dict[str, Any]) -> list[tuple[str, str]]:
 
 
 def _reply(mode: str, body: dict[str, Any]) -> dict[str, Any]:
-    refuse: dict[str, Any] = {"refused": True, "answer": "", "citations": []}
+    refuse: dict[str, Any] = {"a_refused": True, "b_answer": "", "c_citations": []}
     if mode == "refuse-all":
         return refuse
     docs = _documents(body)
@@ -64,7 +64,7 @@ def _reply(mode: str, body: dict[str, Any]) -> dict[str, Any]:
     if enum is not None and handle not in enum:
         return refuse
     first = _SENTENCE_END.split(" ".join(text.split()), maxsplit=1)[0]
-    return {"refused": False, "answer": f"{first} [{handle}]", "citations": [handle]}
+    return {"a_refused": False, "b_answer": f"{first} [{handle}]", "c_citations": [handle]}
 
 
 def create_app(mode: str = "extractive-good", *, model: str = DEFAULT_MODEL) -> FastAPI:

@@ -330,7 +330,7 @@ async def test_a_provider_that_does_not_declare_an_endpoint_is_assumed_remote() 
 )
 async def test_openai_compat_service_writes_its_endpoint_class(url: str, expected: str) -> None:
     def handler(request: httpx.Request) -> httpx.Response:
-        content = '{"refused": false, "answer": "Sixteen weeks [S1].", "citations": ["S1"]}'
+        content = '{"a_refused": false, "b_answer": "Sixteen weeks [S1].", "c_citations": ["S1"]}'
         body = {"choices": [{"message": {"content": content}, "finish_reason": "stop"}]}
         return httpx.Response(200, json=body)
 
