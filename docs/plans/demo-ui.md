@@ -1,4 +1,4 @@
-# Demo page: one question, five sets of keys
+# Demo page: one question, a set of keys each
 
 A small local page that makes the permission model visible (ROADMAP week 6, "Minimal web UI"). It runs on top of the real
 app: real tokens, real `/query`, real revocation, real OpenFGA checks. Plain HTML, CSS and JS. No npm, no build step, no
@@ -67,9 +67,9 @@ browser; stopping it stops the stack only if the script started it.
 
 ## 3. Page behaviour
 
-1. On load: token for the admin (`POST /dev/token`, user `sam`), then the board, then tokens for the others when needed.
+1. On opening a company: token for its admin (`POST /c/{slug}/dev/token`), then the board, then tokens for the others when needed.
    Tokens live in a JS variable only. On a 401, mint once more and retry once.
-2. The question box is filled with "What are the salary bands for a Senior Engineer?" and asked once automatically.
+2. The question box is filled with the company's first question and asked once automatically.
 3. **Ask everyone** sends the question for each person **one at a time** with that person's token (a local model has one slot).
    `k` is 1 with the stub provider and 4 otherwise. A new question cancels the running round (`AbortController` plus a round
    number); a late reply is dropped, never shown under another person or question.
@@ -85,9 +85,9 @@ browser; stopping it stops the stack only if the script started it.
 7. **Put all keys back** calls `/c/{slug}/reset` and asks the current question again for everyone whose keys changed. It is disabled
    when `revoked` is 0, unless a reset failed: then it stays enabled and the page does not say the keys are back.
 
-Questions offered as buttons: vacation days, salary bands for a Senior Engineer, roles cut by the workforce reduction plan,
-project Kestrel, and what time the office closes (its source has planted instructions). The question box wraps long
-questions; Enter asks.
+Questions offered as buttons come from `company.yaml` ([companies.md](companies.md) section 5). The sample offers salary
+bands, vacation days, the workforce reduction plan, project Kestrel and the office closing time (its source has planted
+instructions). The question box wraps long questions; Enter asks.
 
 ### Rendering rules
 

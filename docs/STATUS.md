@@ -5,17 +5,40 @@ lane, P3-S, is deferred and not built). Weeks 1–2 of `docs/ROADMAP.md` are don
 
 ## Demo page: several companies, one folder each (2026-12-23)
 
-`nkrag demo` lists the bundled sample and every folder in `companies/` ([plan](plans/companies.md)). A company is checked
-before anything is loaded, gets its own database and OpenFGA store, and can be deleted. New: `nkrag company list`,
-`check` and `delete`. The demo no longer opens the application's database or store.
-- **Gates:** pytest 1223 passed, 1 skipped; `pytest -m integration` 15 passed; mypy, ruff and format clean.
-- **Checked in headless Chrome on the Windows dev stack, stub provider:** the theatre, a dropped-in folder and the 12-person,
-  59-document evaluation corpus; edits before, during and after a load; delete; a gone folder; switching while replies are
-  on the way; 360 px. No console, CSP or network entry beyond the expected 409s and the server stop. The driver is not part
-  of the repo.
-- **Not checked:** the page with a local model; any browser other than Chrome; a screen reader.
-- **Known limits:** check, load and delete need no token, so any local process can use them. A title changed only in
-  `acl.yaml` is not stored until the file itself changes. A document that cannot be parsed stays listed under new documents.
+`nkrag demo` lists the bundled sample and every folder in `companies/` ([plan](plans/companies.md),
+[ADR-0016](adr/0016-one-database-and-store-per-company.md)).
+- **What was built.** A company is a folder (`acl.yaml`, `docs/`, optional `company.yaml`); a second, invented one is
+  bundled. The page has a company menu, shows before loading who could open what, shows what an edit would change, and can
+  delete what it stored. Each company has its own Postgres database and OpenFGA store. New: `nkrag company list`, `check`
+  and `delete`. The demo no longer opens the application's database or store.
+- **Gates:** ruff, format and mypy clean; `pytest` 1255 passed, 1 skipped (`gates.sh`, on the code of `1587781`).
+- **Integration:** `pytest -m integration` 16 passed on the Windows dev stack (real Postgres and OpenFGA), with its own test
+  database, on the same code.
+- **Browser:** headless Chrome on the same stack and code, stub provider: the sample, the theatre and a dropped-in folder;
+  open, take a key, put it back, edit, check, load, delete; an edit between check and load; two folders of one slug; a
+  folder gone; switching while replies are on the way; a stopped server; 360 px. No unexpected console, CSP or network
+  entry. The driver is not part of the repo. The 12-person, 59-document evaluation corpus was run during the build, not
+  on this code.
+- **Reviews:** three rounds of agent review, including attack scripts in memory and on real Postgres and OpenFGA, and
+  newcomer runs in headless Chrome. The blockers and majors of rounds 1 and 2 (stored text served after it had left the
+  folder, edits that could not be loaded) were fixed and have tests. Round 3's findings are not fixed; they are below.
+- **Not checked:** the page with a local model; any browser other than Chrome; a real screen reader; a phone or touch; a
+  hard kill in the middle of a reload of changed content; two demo processes on one namespace.
+- **Known limits, open from review round 3:**
+  - **A folder that was gone and comes back** (major): the page stays on "The folder of X is gone" and offers only to
+    delete the stored data, revocations included. Reload the page first. A closed company whose folder is removed likewise
+    keeps its old check until the page is reloaded.
+  - A company whose folder is gone is served until the company list is next read; a check or load answers an error without
+    stopping it.
+  - One company folder that may not be read makes every company route answer 500.
+  - After a failed load of an open company, the sentence about taken keys is missing, and documents that changed are hidden
+    until a load succeeds, with nothing on the page saying so. Rows and columns can move after a load.
+  - Usability: with many documents the Load button and its error are far down the page; a key's panel offers to remove the
+    person from every group, related to the document or not; a refused **Put all keys back** says the same thing twice;
+    some warnings are jargon and skipped files are only counted by extension.
+- **Other limits:** check, load and delete need no token, so any local process can use them. A folder replaced by another
+  of the same slug reuses the stored data, so a token for a user id and that company's revocations carry over. Every open
+  company holds up to 6 database connections.
 
 ## Demo page: the minimal web UI (2026-12-22)
 

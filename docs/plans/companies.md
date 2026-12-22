@@ -197,3 +197,19 @@ elsewhere.
 8. In Chrome: open the theatre from the menu, ask, take a key, put it back, edit the manifest, see the change, load it, delete the data, go back to the
    sample. No console or CSP message, no sideways page scroll at 360 px, and the sample's first screen at 1440x900 still shows Farah's salary row.
 9. The four gates pass.
+
+## 8. Where the build differs
+
+As of 2026-12-23. Found by reading the code; [STATUS.md](../STATUS.md) lists these with the other known limits.
+
+- **Section 4, a gone folder.** Only the list stops serving an open company whose folder is gone. A check or load of it
+  answers 404 first, and a load that is refused (409 or 422) stops nothing. A check does stop serving a company whose slug
+  now means another folder; a load does so only once it is accepted.
+- **Section 1, a bad folder.** A company folder that may not be read is not turned into a warning: every company route
+  answers 500 until access is restored.
+- **Section 5, returning to the window.** The list is read again, but the "folder is gone" view is not redrawn when the
+  folder comes back, and a closed check stays on screen when its folder goes. Reloading the page or choosing another company
+  and back shows the current state.
+- **Section 5, after a failed load of an open company.** "Keys you took away earlier stay away." is not shown.
+- **Section 5, comparing before and after.** The check of an open company keeps the cabinet's order of rows and columns; the
+  cabinet drawn after a successful load may not.
