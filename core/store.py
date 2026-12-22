@@ -29,6 +29,13 @@ class AuditEntry:
     postcheck_dropped: int
     strategy: str
     latency_ms: int
+    # Audit v2 (migration 0004). Metadata about the model call only: never content (T3/T6, plan D18).
+    llm_provider: str | None = None
+    llm_model: str | None = None
+    llm_outcome: str | None = None  # ok|refused|ungrounded|invalid_output|truncated|unavailable|no_sources|quarantined
+    llm_latency_ms: int | None = None  # None when the model was not called
+    quarantined: int = 0  # hits withheld by quarantine (all from documents the user may read)
+    llm_endpoint_class: str = "none"  # none|loopback|remote
 
 
 @dataclass(frozen=True)
