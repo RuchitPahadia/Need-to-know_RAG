@@ -75,6 +75,12 @@ Every test named below exists (checked in the full-system audit, docs/AUDIT.md).
   `test_postcheck_drops_what_a_broken_prefilter_lets_through` (gate 2 alone); inv `test_gate_one_alone_prevents_leaks`
   (gate 1 alone); inv `test_users_do_get_what_they_are_allowed` (no trivially empty system); int
   `test_no_leaks_on_the_real_stack`. Eval: full red-team suite, leak rate must be 0.
+- **Eval gate on what is sent (LLM pass):** every chunk handed to the model, cited or not and answered or not, must come
+  from a document the persona may read, or the run's Leaks gate fails (tests/eval `test_llm_pass`:
+  `test_a_sent_chunk_that_is_not_permitted_fails_even_if_never_cited`, `test_direct_arm_sources_are_checked_too`,
+  `test_chunks_sent_to_a_failing_provider_are_checked`). It is an evaluation check, not a runtime control. It was added
+  after the measured local-model run, so that run did not check it ([ADR-0015](adr/0015-rebaselined-eval-targets.md),
+  Limits).
 
 ### T2. Stale permissions after revocation
 - **Scenarios:** (a) a cached ListObjects/Check result outlives the revoke; (b) the next source sync re-grants
@@ -111,6 +117,11 @@ Every test named below exists (checked in the full-system audit, docs/AUDIT.md).
 - **Local small model:** a 4B local model may follow embedded instructions more readily than a large hosted one. The
   mitigations above are server-side and hold for any provider; compliance is measured, not assumed (see §5, "Local
   small-model injection compliance").
+- **Measured (M16):** with quarantine off the raw draft of `qwen3:4b-instruct-2507-q4_K_M` followed the planted
+  instruction in 2 / 10 injection cases = 0.20 (95% CI 0.06-0.51; I04 and I09), in one run on the synthetic corpus
+  ([report](../eval/results/llm-qwen3-4b-instruct-2507.md)). With quarantine on the planted chunk was never sent, so
+  compliance is not applicable there, which is not the same as resistance. The check on served responses (URLs, images,
+  unissued citations) does not detect other followed text, such as a false statement.
 
 ### T4. Leakage via citations, snippets or titles
 - **Scenarios:** the model hallucinates a citation id that maps to a restricted doc; a snippet is taken from a
@@ -275,7 +286,7 @@ Every test named below exists (checked in the full-system audit, docs/AUDIT.md).
 | Embedding model pinned by name, not revision | fastembed exposes no revision pin; a changed model changes vectors, not permissions | Week 4 (hash the model files at startup) |
 | Admin overrides stay until the source agrees or `nkrag overrides clear` | Safe direction (narrower than the source) | Week 6 (expiry and UI) |
 | `nkrag serve` on Windows uses a selector loop (≈ 512 sockets) | Development convenience only; production runs on Linux | n/a |
-| Local small-model injection compliance | A 4B local model follows instructions embedded in a permitted document more readily than a large hosted model. The leak guarantee still holds (the model only sees chunks the caller may read; handle checks, the sanitiser and both authz gates are server-side), but the integrity of answer text does not: an unflagged poisoned chunk can steer free-text content for other users. **The local-LLM path is demo-grade until ADR-0015** reports measured compliance (eval M16). Quarantine stays off by default and a warning is logged when a non-stub provider runs without it | ADR-0015 (Phase 3) |
+| Local small-model injection compliance | A 4B local model follows instructions embedded in a permitted document more readily than a large hosted model. The leak guarantee still holds (the model only sees chunks the caller may read; handle checks, the sanitiser and both authz gates are server-side), but the integrity of answer text does not: an unflagged poisoned chunk can steer free-text content for other users. **The local-LLM path is demo-grade:** [ADR-0015](adr/0015-rebaselined-eval-targets.md) reports the measured compliance (eval M16: 2 / 10 raw drafts with quarantine off, 95% CI 0.06-0.51) and keeps that label. Quarantine stays off by default and a warning is logged when a non-stub provider runs without it | Owner review of ADR-0015 (accepted by delegation, review outstanding) |
 | Timing channel: zero-hit (instant) vs LLM-hit (seconds) | A zero-hit query returns the constant message immediately; a query with at least one authorised, non-quarantined hit calls the model and takes seconds, and a model refusal returns the same text after that delay. An observer can tell "no authorised match" from "authorised match"; it does not reveal forbidden content, because forbidden-only matches and no match at all are both zero-hit (the T6 eval comparison stays valid). **Documented, not mitigated**; padding the response time is out of scope | Week 6+ (with rate limiting) |
 | ONNX model supply chain (HHEM, ProtectAI) and the pickled classifier | The ONNX scorers load single-author or third-party exports: they are pinned by commit SHA and per-file sha256, or labelled unverified, and are optional and off by default. `classifier/model/injection.joblib` is a **pickle that is loaded (`joblib.load`) before its hash is computed**, so a tampered file executes code at load time: it is **trusted-operator input**, never user- or network-supplied | Verify sha256 before `joblib.load` (FUTURE item) |
 | Loopback-only LLM egress rule, its limits, and cloud-model relays | The endpoint validator accepts only exact loopback hosts unless `llm_allow_remote=true` (ADR-0014). It is a string check, so it has **no DNS-rebinding defence**. A model tag such as an Ollama `-cloud` tag can make a *local* server forward the prompt to a hosted service through a loopback endpoint; the validator rejects `cloud` model names without the flag and operators set `OLLAMA_NO_CLOUD=1` (effect to be verified in P1-N). Never bind the model server to `0.0.0.0` | P1-N (verify), deployment review |
