@@ -274,8 +274,10 @@ class PgStore:
     async def insert_audit(self, entry: AuditEntry) -> None:
         async with self._pool.connection() as conn:
             await conn.execute(
-                """INSERT INTO query_audit (user_id, k, returned_doc_ids, postcheck_dropped, strategy, latency_ms)
-                   VALUES (%s, %s, %s, %s, %s, %s)""",
+                """INSERT INTO query_audit (user_id, k, returned_doc_ids, postcheck_dropped, strategy, latency_ms,
+                                            llm_provider, llm_model, llm_outcome, llm_latency_ms, quarantined,
+                                            llm_endpoint_class)
+                   VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)""",
                 (
                     entry.user_id,
                     entry.k,
@@ -283,6 +285,12 @@ class PgStore:
                     entry.postcheck_dropped,
                     entry.strategy,
                     entry.latency_ms,
+                    entry.llm_provider,
+                    entry.llm_model,
+                    entry.llm_outcome,
+                    entry.llm_latency_ms,
+                    entry.quarantined,
+                    entry.llm_endpoint_class,
                 ),
             )
 

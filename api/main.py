@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
@@ -13,10 +14,31 @@ from api.guard import GuardMiddleware, _is_db_error
 from api.routes import admin, dev, router
 from core.authz import AuthzUnavailable
 from core.config import Settings, get_settings
+from core.llm import LLMUnavailable
+from core.llm_local import security_warnings
 from core.logging import configure_logging, get_logger
 from core.services import Services, open_services
 
 log = get_logger(__name__)
+
+LLM_RETRY_AFTER_S = 5
+LLM_STARTUP_CHECK_TIMEOUT_S = 3.0
+
+
+async def _log_llm_startup(services: Services) -> None:
+    """Warn once about risky LLM settings and probe a local server. Never blocks startup, never raises."""
+    try:
+        for warning in security_warnings(services.settings):
+            log.warning("llm_security_warning", message=warning)  # generic text: no URL, key or content
+        check = getattr(services.llm, "check", None)
+        if check is None:
+            return
+        result = await asyncio.wait_for(check(), LLM_STARTUP_CHECK_TIMEOUT_S)
+        log.info("llm_check", model=result.model, available=result.model_available)
+        for warning in result.warnings:
+            log.warning("llm_check_warning", message=warning)
+    except Exception as exc:  # best effort by design
+        log.warning("llm_startup_check_failed", error=type(exc).__name__)
 
 
 def create_app(services: Services | None = None, settings: Settings | None = None) -> FastAPI:
@@ -30,10 +52,12 @@ def create_app(services: Services | None = None, settings: Settings | None = Non
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         if services is not None:
             app.state.services = services
+            await _log_llm_startup(services)
             yield
             return
         async with open_services(settings) as real:
             app.state.services = real
+            await _log_llm_startup(real)
             dispatcher = None
             if settings.ingest_mode == "queue":
                 from worker.queue import ArqDispatcher
@@ -66,6 +90,14 @@ def create_app(services: Services | None = None, settings: Settings | None = Non
     async def authz_down(_: Request, exc: AuthzUnavailable) -> JSONResponse:
         log.error("authz_unavailable", error=type(exc).__name__)
         return JSONResponse({"detail": "Service temporarily unavailable"}, status_code=503)  # fail closed
+
+    @app.exception_handler(LLMUnavailable)
+    async def llm_down(_: Request, exc: LLMUnavailable) -> JSONResponse:
+        # The answer path has already audited the attempt. Fixed body: nothing from the model or the question.
+        log.error("llm_unavailable", error=type(exc).__name__)
+        return JSONResponse(
+            {"detail": "LLM unavailable"}, status_code=503, headers={"Retry-After": str(LLM_RETRY_AFTER_S)}
+        )  # fail closed: no silent stub fallback
 
     @app.exception_handler(Exception)
     async def unhandled(_: Request, exc: Exception) -> JSONResponse:
