@@ -20,6 +20,8 @@ from core.revocation import NotFound, RevocationService
 from core.store import Store
 from core.types import DocumentRecord, document_object
 
+DEFAULT_LLM_MAX_SOURCES = 4  # k=10 x ~350 tokens overflows a 4k context window (plan D5)
+
 
 @dataclass
 class Services:
@@ -50,7 +52,17 @@ def build_scorer(settings: Settings) -> HeuristicInjectionScorer | MaxScorer:
     return MaxScorer(HeuristicInjectionScorer(), LearnedInjectionScorer(settings.injection_model_path))
 
 
+def answer_limits(settings: Settings, llm: LLM) -> tuple[int | None, bool]:
+    """(max_sources, require_citations) for this llm object (plan D5). Derived from the object, not from
+    `settings.llm_provider`: the deterministic stub is never trimmed and never rejected for lacking citations,
+    so the eval's main pass and every default test keep their numbers whatever LLM_* says."""
+    if getattr(llm, "name", None) == StubLLM.name:
+        return None, False
+    return settings.llm_max_sources or DEFAULT_LLM_MAX_SOURCES, settings.llm_require_citations
+
+
 def assemble(settings: Settings, store: Store, authz: AuthzClient, embedder: Embedder, llm: LLM) -> Services:
+    max_sources, require_citations = answer_limits(settings, llm)
     retriever = Retriever(
         store,
         authz,
@@ -66,7 +78,14 @@ def assemble(settings: Settings, store: Store, authz: AuthzClient, embedder: Emb
         embedder=embedder,
         llm=llm,
         retriever=retriever,
-        answers=AnswerService(retriever, llm, store, quarantine=settings.injection_quarantine),
+        answers=AnswerService(
+            retriever,
+            llm,
+            store,
+            quarantine=settings.injection_quarantine,
+            max_sources=max_sources,
+            require_citations=require_citations,
+        ),
         ingest=IngestService(
             store,
             authz,
