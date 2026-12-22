@@ -1,6 +1,49 @@
 # Status
 
-_Last updated: 2026-12-22, after Phase 1 of `docs/plans/free-local-stack.md` (local provider and fail-closed answer path). Weeks 1–2 of `docs/ROADMAP.md` are done._
+_Last updated: 2026-12-22, after Phase 2 of `docs/plans/free-local-stack.md` (offline evaluation toolkit). Weeks 1–2 of `docs/ROADMAP.md` are done._
+
+## Phase 2: offline evaluation toolkit (2026-12-22)
+
+Lanes P2-X, P2-A, P2-B, P2-C and P2-G are merged; P2-I (this entry) is documentation only. All of it is **offline code
+tested with fakes**: no model, Ollama server or dev stack was started in this phase, and **no LLM-pass number has been
+measured**. Nothing was pushed, no paid API was called, no key is set.
+- **What exists.**
+  - P2-A: `eval/stats.py` (Wilson, paired and cluster bootstrap, Cohen's kappa), `eval/answer_match.py` (strict M8s and
+    lenient M8l), `eval/citation_metrics.py` (M15), `eval/refusal.py` (M14, confabulation flag), `eval/judge.py` (`none`
+    and `fake` only), `eval/labelled.py` (M19 loader and scoring).
+  - P2-B: `eval/detectors.py` (split-based M9x rows, val-chosen threshold) and `eval/groundedness.py` (fake and HHEM ONNX
+    scorers, M13v validity check). HHEM cannot run yet: `eval/hhem_pin.json` is P3-NH's.
+  - P2-C: unanswerable questions (`spec.UNANSWERABLE`), `follow_markers` / `expect_fact` on the injection cases,
+    `expect_refusal` on the only-forbidden cases, and the fake server modes `closed-book`, `lying`, `inject-follow`, `slow`.
+  - P2-G: `eval/llm_pass.py` (`run_llm_pass`: arms, leak and issued-handle gates, quarantine off/on, determinism, report),
+    `eval/llm_cache.py`, `eval/recording.py`.
+  - P2-I: the metric catalogue in `docs/EVALUATION.md` §1.3.
+- **Not wired yet.** `nkrag eval` is unchanged and runs no LLM pass. CLI flags, the M13 rows and the per-detector report
+  rows are P3-H; measured runs are P3-R.
+- **P2-X, fixes for the Phase 1 findings** (an extra lane, not in the plan). Tested with mocks and the fake server only,
+  **not re-run against a live Ollama**:
+  - The wire schema properties are now `a_refused`, `b_answer`, `c_citations`, so alphabetical emission puts the refusal
+    verdict first (mapped back to the same internal fields); `PROMPT_VERSION` is `p2x-1`; ADR-0013 D3 and D5 wording updated.
+  - `bench_llm` uses a fresh body and nonce per measured run, labels the column time to first token, and explains an HTTP
+    400 prompt-over-context failure.
+  - `nkrag ask` and `llm-check` write UTF-8 to redirected output on Windows.
+  - `llm-check` reads `GET /api/ps` when available and warns when `size_vram < size`.
+  - The redundant client close in `cli/main.py::_ask` is gone.
+- **Test counts (measured at `d7ff8d8`, the code this entry describes).** `uv run pytest`: **913 passed, 14 deselected**
+  (13 integration tests and the `hhem_model` parity test). Up from 632 passed at the end of Phase 1: 256 of the new tests
+  are the Phase 2 modules in `tests/eval` (P2-A 122, P2-B 45, P2-C 47, P2-G 42), 25 are elsewhere (P2-X). All four gates
+  were green in this worktree.
+- **Decisions the user delegated to the orchestrator (2026-12-22).** `ClaudeLLM` stays, optional and off by default. The
+  Gemini judge lane P3-S will be built later, guarded as in plan section 10. Prompt Guard 2 is skipped. **No agent writes
+  labels into `eval/labelled/answers.jsonl`**; without that file M19 reports "n/a (no labelled set)".
+- **Carried into Phase 3.**
+  - The owner still has to supply the labelled set (about 40 synthetic answers).
+  - The plan asks a person to read the ~25 unanswerable-question answers once. Reports carry no answer text, so P3-H has to
+    dump them to a gitignored file.
+  - The reply cache is disabled unless the run context has the model digest, so P3-H must supply it.
+  - M13v has no minimum pair count; the report should show the number of pairs beside VALID / INVALID.
+  - With the fake server, M16 utility with quarantine on was 0 of 10, a property of the extractive fake: read utility only
+    on real-model runs.
 
 ## Phase 1: local provider and fail-closed answer path (2026-12-22)
 
@@ -63,7 +106,8 @@ stand-in and a manual smoke test against the real local model. Nothing was pushe
   Also run: `--user eli "What is on the engineering roadmap for 2027?"` (answered from `Engineering Roadmap 2027`, 3,731 ms) and
   hana on annual leave (22 days, 1.9 s over HTTP). This is a handful of anecdotes, not an eval: the model can still answer from
   the wrong chunk or paraphrase badly, which is what Phase 3 measures.
-- **Open items found in this phase (none fixed here; this lane edits no code).**
+- **Open items found in this phase** (none fixed in P1-I; P2-X in Phase 2 addressed the first four, see above; the last
+  two are still open).
   - `scripts/bench_llm.py` and `bench_llm` in `cli/llm_tools.py` reuse one body and one nonce, so the prompt cache inflates prefill and
     time to first token; the 'prompt exceeds num_ctx' HTTP 400 prints as `0 ok / 3 failed`, `~unknown prompt tokens`.
     Needs a fresh nonce per run and a clearer message (P1-C-style fix lane).
@@ -270,12 +314,12 @@ answer step. Safe defaults were taken: **no push** (the `gh` CLI is not installe
 - Connector permission-sync research (FUTURE §4) before week 3; that research track was stopped before it produced
   results.
 - Roadmap week 3: Google Drive connector (`GoogleDriveSource`, Changes API, OAuth + token encryption per REUSE.md).
-- Week 4: switch the answer step to Claude (needs `ANTHROPIC_API_KEY` and the owner's go-ahead), re-run the eval;
-  M8 and the injection cases become meaningful then.
+- Phase 3 of `docs/plans/free-local-stack.md`: wire the LLM pass into `nkrag eval`, pin HHEM, run the measured passes on
+  the local model, then ADR-0015. Answer-quality and injection-behaviour numbers come from there; no paid key is needed.
 - Week 5: benchmark off-the-shelf injection classifiers before fine-tuning (FUTURE #9). Week 6: minimal web UI.
 - Owner decisions open: install Docker (to verify `make up`, compose and CI; Lane A), install `gh` and confirm the
-  private-repo push, set `ANTHROPIC_API_KEY` for one Claude smoke test, Claude model choice. Drive auth is decided
-  (ADR-0011).
+  private-repo push, supply `eval/labelled/answers.jsonl`, and later decide whether to remove `ClaudeLLM`. Drive auth is
+  decided (ADR-0011).
 - Classifier follow-ups: hard negatives for policy prose (about 1 in 5 realistic policy chunks flag), held-out actions
   in the template split, a second corpus to test boilerplate generalisation, then compare an off-the-shelf
   classifier (FUTURE #9). Quarantine can now be turned on for this corpus; keep it opt-in until then.
@@ -292,8 +336,8 @@ answer step. Safe defaults were taken: **no push** (the `gh` CLI is not installe
   injection scorer is weak (week 5; recall 0.71 on the eval set), inline `/admin/sync` slows under query load (use
   queue mode).
 - Eval caveats: M3 (ANN fidelity) is trivially 1.00 locally because pgvector 0.6.2 forces exact scans; M8 (answer
-  support) is trivially high with the stub LLM, which quotes chunks. Both become meaningful with pgvector ≥ 0.8 and
-  Claude respectively.
+  support) is trivially high with the stub LLM, which quotes chunks. M3 becomes meaningful with pgvector ≥ 0.8; answer
+  quality is measured by the LLM pass (M8s/M8l), not yet run.
 - After pulling these changes: run `nkrag migrate` (0002) and `nkrag seed` (uploads the model with the new `active`
   relation). Folder object ids changed format; the next sync migrates them (revoke old, grant new).
 
