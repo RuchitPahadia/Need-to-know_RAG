@@ -12,7 +12,11 @@ of one unit, and "either ... or". It does not see "30 days, although some docume
 alternatives between names without "either", or ranges written with "to". It does flag equivalences such as
 "30 days or 1 month".
 
-Known lenient false negatives: "30-day" for "30 days", "1.5M" for "1.5 million", "April 1" for "1 April".
+Short magnitudes are read only next to a currency ("$1.5M" is "1.5 million dollars", so it is neither "$1.5" nor
+"$30k" "$30").
+
+Known lenient false negatives: "30-day" for "30 days", "1.5M" without a currency for "1.5 million", "$30k" for
+"$30,000", "April 1" for "1 April".
 M19 (eval/labelled.py) measures how well all this agrees with human labels.
 """
 
@@ -80,12 +84,31 @@ _SYMBOLS = {"$": "dollar", "\u20ac": "euro", "\u00a3": "pound", "\u00a5": "yen"}
 _CODES = {"usd": "dollar", "eur": "euro", "gbp": "pound", "jpy": "yen"}
 _SYMBOL_CLASS = "[" + "".join(re.escape(s) for s in _SYMBOLS) + "]"
 _CURRENCY = r"(?:dollar|euro|pound|yen)"
-_MAGNITUDE = r"(?:thousand|million|billion)"
+_MAGNITUDE = r"(?:thousand|million|billion|trillion)"
 _AMOUNT = rf"\d+(?:\.\d+)?(?:\s?{_MAGNITUDE}\b)?"
-_PREFIXED = re.compile(rf"({_SYMBOL_CLASS}|\b(?:usd|eur|gbp|jpy)\b)\s?({_AMOUNT})")
+# The end guard stops an amount from ending inside a longer token ("$30x" is not 30 dollars).
+_PREFIXED = re.compile(
+    rf"({_SYMBOL_CLASS}|(?<![a-z])(?:usd|eur|gbp|jpy)(?![a-z]))\s?({_AMOUNT})(?![a-z0-9_]|\.\d)"
+)
 _SUFFIXED = re.compile(rf"({_AMOUNT})\s?({_SYMBOL_CLASS}|(?:usd|eur|gbp|jpy)\b)")
+# "$30k", "EUR 30bn", "1.5m euros". Only next to a currency: a bare "30m" may be metres or minutes. A lone "k", "m",
+# "b" or "t" must touch the number; "bn", "mn" and "tn" may be spaced.
+_SHORT = {"k": "thousand", "m": "million", "mn": "million", "b": "billion", "bn": "billion", "tn": "trillion"}
+_SUFFIX = r"(k|mn|m|bn|b|tn|(?<= )(?:mn|bn|tn))(?![a-z0-9_])"
+_NUMBER = r"\d+(?:\.\d+)?"
+_SHORT_PREFIXED = re.compile(
+    rf"((?:{_SYMBOL_CLASS}|(?<![a-z])(?:usd|eur|gbp|jpy)(?![a-z]))\s?{_NUMBER})\s?{_SUFFIX}"
+)
+_SHORT_SUFFIXED = re.compile(
+    rf"(?<![a-z0-9_.])({_NUMBER})\s?{_SUFFIX}"
+    rf"(?=\s?(?:{_SYMBOL_CLASS}|(?:usd|eur|gbp|jpy|dollars?|euros?|pounds?|yen)\b))"
+)
 _PLURAL = re.compile(r"\b(dollar|euro|pound)s\b")
 _DOUBLED = re.compile(rf"\b({_CURRENCY})(?: \1\b)+")
+
+
+def _magnitude_word(match: re.Match[str]) -> str:
+    return f"{match.group(1)} {_SHORT[match.group(2)]}"
 
 
 def _currency_name(token: str) -> str:
@@ -105,6 +128,8 @@ def normalise(text: str) -> str:
     text = _THOUSANDS.sub(lambda m: m.group(0).replace(",", ""), text)
     text = _PERCENT.sub(" percent", text)
     text = _NUMBER_WORDS.sub(_number_value, text)
+    text = _SHORT_PREFIXED.sub(_magnitude_word, text)
+    text = _SHORT_SUFFIXED.sub(_magnitude_word, text)
     text = _PREFIXED.sub(lambda m: f"{m.group(2)} {_currency_name(m.group(1))}", text)
     text = _SUFFIXED.sub(lambda m: f"{m.group(1)} {_currency_name(m.group(2))}", text)
     text = _PLURAL.sub(r"\1", text)
