@@ -3,6 +3,19 @@
 _Last updated: 2026-12-22, after Phase 5, the last phase of `docs/plans/free-local-stack.md` (the optional Gemini judge
 lane, P3-S, is deferred and not built). Weeks 1–2 of `docs/ROADMAP.md` are done._
 
+## Demo page: the minimal web UI (2026-12-22)
+
+`nkrag demo` serves a local page on top of the real app ([spec](plans/demo-ui.md)): one question for all five sample
+users, a board of who can open what, revoke, group removal and reset. `nkrag serve` does not mount it.
+- **Checked in headless Chrome on the Windows dev stack, stub provider:** no console, CSP or MIME entry; the sources of
+  the five offered questions were all documents the board allows for that person; taking Farah's key and removing Hana
+  from hr removed the keys the board reported, and reset restored the original board; no sideways scroll at 360 px. The
+  driver is not part of the repo.
+- **Not checked:** the page with the local model; the real `up` and `down` path of `scripts/demo.ps1` and `--open` (run
+  only with a stubbed `dev_stack.ps1`); any browser other than Chrome; a screen reader.
+- **Known limits:** stub passages arrive with whitespace collapsed, so a section heading runs into its first sentence; at
+  360 px the question box cuts off the end of the default question.
+
 ## Phase 5: small fixes, docs sweep, ablations, final (2026-12-22)
 
 Lanes P5-X (an extra lane, not in the plan), P5-A and P5-R are merged; P5-I (this entry) is documentation only. No paid

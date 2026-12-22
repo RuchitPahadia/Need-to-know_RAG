@@ -79,7 +79,7 @@ target (≥ 50 chunks/s) has no committed measurement. There is no model card fi
 
 ## Week 6: Minimal web UI and polish
 **Milestone:** a demo-able product with production hygiene.
-- Minimal web UI: persona switcher (dev tokens), ask box, answer + citations, admin revoke button with a live "next query" demo.
+- **Done (2026-12-22):** minimal web UI: persona switcher (dev tokens), ask box, answer + citations, admin revoke button with a live "next query" demo. Built as a local demo page (`nkrag demo`, [spec](plans/demo-ui.md)) that asks all five sample users at once in place of a switcher.
 - Redis-backed rate limiting (ported from Drive_Orchestrator), `/metrics` (Prometheus), request tracing.
 - Scale test: 50k chunks / 2k docs; NFR-1 latency; ListObjects behaviour at 5k viewable docs; tune `ef_search`.
 - Containerise API + worker; image digest pinning; dependency audit.

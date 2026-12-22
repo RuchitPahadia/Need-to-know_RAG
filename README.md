@@ -167,6 +167,25 @@ Other targets: `make test` (unit, invariant and API tests, no services), `make t
 (OpenFGA model tests, needs the `fga` CLI) and `make check` (lint, types and tests). Without make, run the
 `uv run nkrag ...` commands from the Makefile directly.
 
+### See it in the browser
+
+A local page shows the permission model on the sample company. One question is asked for all five sample users, each
+with their own token, and a key cabinet shows which of them can open which document. Take a key away, or remove someone
+from a group, and ask again. On Windows, from a checkout outside OneDrive:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\demo.ps1
+```
+
+The script runs `dev_stack.ps1 up` (which seeds the sample data and rewrites `.env.local`), starts the demo and opens the
+browser. When the stack is already up, `uv run nkrag demo` is enough.
+
+![The demo page: a key cabinet of documents and people, next to each person's answer](docs/img/demo.png)
+
+It is a local demo, not a product UI. It listens on 127.0.0.1 only, runs only on the bundled sample company, signs in as
+any sample user with no password, and is not part of `nkrag serve`. The cabinet is the presenter's view: the people in it
+are never told what was withheld.
+
 ### Local LLM (free, no key)
 
 By default the answer is produced by an extractive stub: no model, no key, no network. To get real answers from a local
