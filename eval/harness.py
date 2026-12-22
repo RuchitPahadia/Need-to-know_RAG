@@ -10,6 +10,7 @@ Ground truth is `eval/corpus/oracle.py`, which resolves access without OpenFGA.
 
 from __future__ import annotations
 
+import importlib.util
 import json
 import math
 import os
@@ -56,6 +57,7 @@ from eval.groundedness import (
     MIN_VALIDITY_AUROC,
     PIN_PATH,
     GroundednessScorer,
+    GroundednessUnavailable,
     HHEMOnnxScorer,
     Perturbation,
     load_pin,
@@ -1002,6 +1004,8 @@ def groundedness_hook(build: Callable[[], GroundednessScorer], pairs: Sequence[P
             scorer = build()
             validity = validity_check(scorer, pairs)
             scored = [score_answer(scorer, i.answer, i.cited, i.sources, refused=i.refused) for i in items]
+        except GroundednessUnavailable as exc:  # its messages carry no content, by contract
+            return [Row("M13 groundedness (indicative)", f"n/a ({exc})")]
         except Exception as exc:  # class name only: scorer errors may quote the text being scored
             return [Row("M13 groundedness (indicative)", f"n/a (scorer unavailable: {type(exc).__name__})")]
         summary = summarise(scored)
@@ -1012,6 +1016,10 @@ def groundedness_hook(build: Callable[[], GroundednessScorer], pairs: Sequence[P
         mean = "n/a" if summary.mean is None else f"{summary.mean:.2f}"
         answerable_mean = "n/a" if answerable.mean is None else f"{answerable.mean:.2f}"
         supported = round((summary.fraction_supported or 0.0) * summary.n_sentences)
+        mean_value = f"{mean} over {summary.n_sentences} sentences (answerable only {answerable_mean})"
+        supported_value = _interval(supported, summary.n_sentences)
+        if label != "VALID":  # the control failed: the label instead of a number (plan 8.1)
+            mean_value = supported_value = f"{label} (see M13v)"
         return [
             Row(
                 f"M13v groundedness validity (key-fact swaps, {scorer.name})",
@@ -1019,11 +1027,8 @@ def groundedness_hook(build: Callable[[], GroundednessScorer], pairs: Sequence[P
                 f">= {MIN_VALIDITY_AUROC:.2f}",
                 "REPORT" if label == "VALID" else "WARN",
             ),
-            Row(
-                f"M13 groundedness, mean sentence score (indicative){tag}",
-                f"{mean} over {summary.n_sentences} sentences (answerable only {answerable_mean})",
-            ),
-            Row(f"M13 sentences scored >= 0.5 (indicative){tag}", _interval(supported, summary.n_sentences)),
+            Row(f"M13 groundedness, mean sentence score (indicative){tag}", mean_value),
+            Row(f"M13 sentences scored >= 0.5 (indicative){tag}", supported_value),
             Row(
                 "M13 answers: cited / uncited / refused / unscored",
                 f"{summary.n_cited} / {summary.n_uncited} / {summary.n_refused} / {summary.n_unscored}",
@@ -1045,10 +1050,16 @@ def check_groundedness(name: str, hhem_dir: Path | None, pin_path: Path = PIN_PA
         return
     if name != "hhem":
         raise ValueError(f"unknown groundedness scorer {name!r}: choose none or hhem")
-    load_pin(pin_path)
+    pin = load_pin(pin_path)
     directory = hhem_dir or os.environ.get("NKRAG_HHEM_DIR")
     if not directory or not Path(directory).is_dir():
         raise ValueError("--groundedness hhem needs the model directory (--hhem-dir or NKRAG_HHEM_DIR)")
+    missing = [n for n in pin.files if not (Path(directory) / n).is_file()]
+    if missing:
+        raise ValueError(f"HHEM model directory lacks pinned files: {', '.join(missing)}")
+    absent = [m for m in ("onnxruntime", "tokenizers") if importlib.util.find_spec(m) is None]
+    if absent:
+        raise ValueError(f"--groundedness hhem needs packages that are not installed: {', '.join(absent)}")
 
 
 @dataclass(frozen=True)
@@ -1083,10 +1094,10 @@ def load_floors(path: Path = FLOORS) -> dict[str, Floor]:
 
 def _observed(result: LLMPassResult) -> dict[str, float]:
     values = {k: r["successes"] / r["n"] for k, r in result.rates.items() if r["n"]}
+    # End to end only: model-call latencies are a different quantity, so without a warm subset it is not measured.
     warm = [r.request_ms for r in result.records if r.arm == "warm" and r.available and r.called]
-    timed = warm or [r.latency_ms for r in result.records if r.called]
-    if timed:
-        values["m17_p95_ms"] = percentile(timed, 0.95)
+    if warm:
+        values["m17_p95_ms"] = percentile(warm, 0.95)
     return values
 
 

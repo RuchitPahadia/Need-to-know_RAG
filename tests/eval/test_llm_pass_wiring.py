@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import importlib.util
 import json
 import os
 from collections.abc import Sequence
@@ -19,14 +20,16 @@ import eval.harness as h
 from api.main import create_app
 from classifier.heuristic import HeuristicInjectionScorer
 from classifier.learned import MaxScorer
+from core.answer import NO_ACCESS_MESSAGE
 from core.authz import InMemoryAuthz
 from core.config import Settings
-from core.llm import StubLLM
+from core.llm import LLM_INVALID_TEXT, TRUNCATED_TEXT, UNGROUNDED_MESSAGE, StubLLM
 from core.llm_local import OpenAICompatLLM
+from core.services import assemble
 from core.sources.local import LocalFolderSource
 from core.store import MemoryStore
 from core.store_pg import PgStore
-from eval.corpus import generate, spec
+from eval.corpus import generate
 from eval.fake_llm_server import create_app as create_fake
 from eval.groundedness import FakeGroundedness, GroundednessUnavailable
 from eval.llm_cache import RunContext
@@ -74,34 +77,6 @@ def test_main_pass_settings_ignore_the_configured_llm_and_the_llm_pass_gets_it_b
     assert restored.database_url == main.database_url
     assert restored.auth_dev_signing_key == main.auth_dev_signing_key
     assert base.llm_provider == "openai_compat"  # not mutated
-
-
-async def test_the_environment_cannot_change_the_main_pass_numbers(
-    monkeypatch: pytest.MonkeyPatch, corpus_dir: Path
-) -> None:
-    async def benign(settings: Settings) -> tuple[dict[str, Any], int, int]:
-        services = memory_services(settings)
-        assert isinstance(services.llm, StubLLM)
-        assert not (await services.ingest.sync(LocalFolderSource(corpus_dir))).failed
-        paths = {d.id: d.source_doc_id for d in await services.store.list_documents("local")}
-        oracle = h.Oracle(json.loads((corpus_dir / "oracle.json").read_text("utf-8")), paths)
-        harness = h.Harness(settings, services, oracle, _jsonl(corpus_dir / "questions.jsonl")[::6])
-        harness.run = h.Run(started="t", git="g", settings={})
-        app = create_app(services=services, settings=settings)
-        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://eval") as client:
-            result = await harness.benign(client, "benign")
-        return result, len(harness.run.probes), max(len(p.cited) for p in harness.run.probes)
-
-    stub, stub_probes, stub_cited = await benign(_settings())
-    monkeypatch.setenv("LLM_PROVIDER", "openai_compat")
-    monkeypatch.setenv("LLM_MAX_SOURCES", "4")
-    configured = _settings(llm_provider="openai_compat")
-    assert configured.llm_max_sources == 4
-    main = h.main_pass_settings(configured, configured.database_url, configured.auth_dev_signing_key.get_secret_value())  # type: ignore[union-attr]
-    got, probes, cited = await benign(main)
-    assert (got["recall"], got["accurate"], got["answerable"]) == (stub["recall"], stub["accurate"], stub["answerable"])
-    assert probes == stub_probes
-    assert cited == stub_cited > 4  # k=10 sources reach the answer, not LLM_MAX_SOURCES
 
 
 async def test_benign_hooks_filter_personas_and_replace_the_checker(corpus_dir: Path) -> None:
@@ -193,12 +168,42 @@ def test_groundedness_hook_reports_validity_pairs_and_split(corpus_dir: Path) ->
     assert rows["M13 groundedness"].value.startswith("1.00 over 1 sentences")
 
 
+class _Constant:
+    name = "constant"
+
+    def score(self, premise: str, hypothesis: str) -> float:
+        return 0.7
+
+
+def test_a_failed_validity_control_prints_the_label_instead_of_numbers(corpus_dir: Path) -> None:
+    pairs = h.groundedness_perturbations(_jsonl(corpus_dir / "questions.jsonl"))
+    validity, mean, supported, split = h.groundedness_hook(_Constant, pairs)(_items())
+    assert "AUROC 0.50" in validity.value
+    assert validity.status == "WARN"
+    for row in (mean, supported):
+        assert row.value.endswith("(see M13v)")
+        assert not any(c.isdigit() for c in row.value.replace("M13v", ""))
+    assert split.value == "1 / 0 / 1 / 0"
+
+
+def test_hhem_preflight_names_missing_files_and_packages(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    pin = SimpleNamespace(files={"model.onnx": "x", "tokenizer.json": "y"})
+    monkeypatch.setattr(h, "load_pin", lambda path: pin)
+    (tmp_path / "model.onnx").write_bytes(b"")
+    with pytest.raises(ValueError, match=r"tokenizer\.json"):
+        h.check_groundedness("hhem", tmp_path)
+    (tmp_path / "tokenizer.json").write_bytes(b"")
+    monkeypatch.setattr(importlib.util, "find_spec", lambda name: None)
+    with pytest.raises(ValueError, match="onnxruntime"):
+        h.check_groundedness("hhem", tmp_path)
+
+
 def test_an_unavailable_scorer_gives_a_row_instead_of_losing_the_run() -> None:
     def build() -> FakeGroundedness:
         raise GroundednessUnavailable("no files")
 
     (row,) = h.groundedness_hook(build, [])(_items())
-    assert row.value.startswith("n/a")
+    assert row.value == "n/a (no files)"
 
 
 def test_hhem_preflight_fails_without_a_pin(tmp_path: Path) -> None:
@@ -334,6 +339,39 @@ async def test_the_default_run_never_builds_the_local_provider(
     assert not run.failed, [m for m in run.metrics if m.status == "FAIL"]
 
 
+async def test_the_environment_cannot_change_the_main_pass_numbers(
+    fake_stack: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seen: list[tuple[Settings, Any]] = []
+    real_assemble = assemble
+
+    def spy(settings: Settings, store: Any, authz: Any, embedder: Any, llm: Any) -> Any:
+        seen.append((settings, llm))
+        return real_assemble(settings, store, authz, embedder, llm)
+
+    monkeypatch.setattr(h, "assemble", spy)
+
+    def numbers(run: h.Run) -> tuple[list[str], int, int]:
+        rows = [m.value for m in run.metrics if m.name.startswith(("Recall@", h.M8_STUB_LABEL))]
+        assert len(rows) == 4
+        return rows, len(run.probes), max(len(p.cited) for p in run.probes)
+
+    stub = numbers(await h.run_eval(_settings(), side_channel_n=20))
+    seen.clear()
+    monkeypatch.setenv("LLM_PROVIDER", "openai_compat")
+    monkeypatch.setenv("LLM_MAX_SOURCES", "4")
+    configured = _settings(llm_provider="openai_compat")
+    assert configured.llm_max_sources == 4
+    got = numbers(await h.run_eval(configured, side_channel_n=20))
+    assert got == stub
+    assert got[2] > 4  # k=10 sources reach the answer, not LLM_MAX_SOURCES
+    assert len(seen) == 2  # main and post-filter passes (detector sensitivity is replaced here)
+    for settings, llm in seen:
+        assert isinstance(llm, StubLLM)
+        assert (settings.llm_provider, settings.llm_max_sources) == ("stub", None)
+        assert (settings.llm_require_citations, settings.llm_mark_flagged) == (False, False)
+
+
 async def test_the_llm_pass_runs_reports_caches_and_dumps(
     fake_stack: None, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
@@ -348,8 +386,16 @@ async def test_the_llm_pass_runs_reports_caches_and_dumps(
         events.append("hhem")
         return FakeGroundedness()
 
+    results: list[LLMPassResult] = []
+    real_dump = h.dump_unanswerable
+
+    def capture(result: LLMPassResult, path: Path) -> None:
+        results.append(result)
+        real_dump(result, path)
+
     monkeypatch.setattr(OpenAICompatLLM, "unload", unload)
     monkeypatch.setattr(h, "build_hhem", build)
+    monkeypatch.setattr(h, "dump_unanswerable", capture)
     options = h.LLMPassOptions(
         config=SMALL,
         context=CONTEXT,
@@ -376,9 +422,18 @@ async def test_the_llm_pass_runs_reports_caches_and_dumps(
     assert "heuristic-v2" in report
     dump = h.unanswerable_dump_path(tmp_path / "cache", "llm-test").read_text(encoding="utf-8")
     assert dump.count(SECRET_MARKER) == SMALL.unanswerable
-    for committed in (md.with_suffix(".json"), tmp_path / "out" / "llm-test.json"):
-        body = committed.read_text(encoding="utf-8")
-        assert all(u.text not in body for u in spec.UNANSWERABLE)
+    content = {
+        text
+        for r in results[0].records
+        for text in (r.question, r.answer, r.served, *r.sent.values())
+        if len(text) > 40 and text not in (NO_ACCESS_MESSAGE, UNGROUNDED_MESSAGE, TRUNCATED_TEXT, LLM_INVALID_TEXT)
+    }
+    assert len(content) > 10
+    for written in (md.with_suffix(".json"), tmp_path / "out" / "llm-test.json", tmp_path / "out" / "llm-test.md"):
+        body = written.read_text(encoding="utf-8")
+        for text in content:
+            assert text not in body
+            assert json.dumps(text)[1:-1] not in body
 
     again = await h.run_eval(base, side_channel_n=20, postfilter=False, llm_pass=options)
     assert again.llm_pass is not None
