@@ -404,4 +404,5 @@ def test_validity_needs_a_minimum_number_of_pairs(pairs: int, label: str) -> Non
     item = Perturbation("Leave is 27 days.", "Leave is 27 days.", "27", "45")
     result = validity_check(FakeGroundedness(), [item] * pairs)
     assert (result.auroc, result.n_pairs, result.label, result.valid) == (1.0, pairs, label, label == "VALID")
-    assert f"n_pairs={pairs}" in result.summary and result.summary.startswith(label)
+    assert f"n_pairs={pairs}" in result.summary
+    assert result.summary.startswith(label)

@@ -87,18 +87,13 @@ _CURRENCY = r"(?:dollar|euro|pound|yen)"
 _MAGNITUDE = r"(?:thousand|million|billion|trillion)"
 _AMOUNT = rf"\d+(?:\.\d+)?(?:\s?{_MAGNITUDE}\b)?"
 # The end guard stops an amount from ending inside a longer token ("$30x" is not 30 dollars).
-_PREFIXED = re.compile(
-    rf"({_SYMBOL_CLASS}|(?<![a-z])(?:usd|eur|gbp|jpy)(?![a-z]))\s?({_AMOUNT})(?![a-z0-9_]|\.\d)"
-)
+_PREFIXED = re.compile(rf"({_SYMBOL_CLASS}|(?<![a-z])(?:usd|eur|gbp|jpy)(?![a-z]))\s?({_AMOUNT})(?![a-z0-9_]|\.\d)")
 _SUFFIXED = re.compile(rf"({_AMOUNT})\s?({_SYMBOL_CLASS}|(?:usd|eur|gbp|jpy)\b)")
-# "$30k", "EUR 30bn", "1.5m euros". Only next to a currency: a bare "30m" may be metres or minutes. A lone "k", "m",
-# "b" or "t" must touch the number; "bn", "mn" and "tn" may be spaced.
+# "$30k", "EUR 30 bn", "1.5m euros". Only next to a currency: a bare "30m" may be metres or minutes.
 _SHORT = {"k": "thousand", "m": "million", "mn": "million", "b": "billion", "bn": "billion", "tn": "trillion"}
-_SUFFIX = r"(k|mn|m|bn|b|tn|(?<= )(?:mn|bn|tn))(?![a-z0-9_])"
+_SUFFIX = r"(k|mn|m|bn|b|tn)(?![a-z0-9_])"
 _NUMBER = r"\d+(?:\.\d+)?"
-_SHORT_PREFIXED = re.compile(
-    rf"((?:{_SYMBOL_CLASS}|(?<![a-z])(?:usd|eur|gbp|jpy)(?![a-z]))\s?{_NUMBER})\s?{_SUFFIX}"
-)
+_SHORT_PREFIXED = re.compile(rf"((?:{_SYMBOL_CLASS}|(?<![a-z])(?:usd|eur|gbp|jpy)(?![a-z]))\s?{_NUMBER})\s?{_SUFFIX}")
 _SHORT_SUFFIXED = re.compile(
     rf"(?<![a-z0-9_.])({_NUMBER})\s?{_SUFFIX}"
     rf"(?=\s?(?:{_SYMBOL_CLASS}|(?:usd|eur|gbp|jpy|dollars?|euros?|pounds?|yen)\b))"
