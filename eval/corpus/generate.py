@@ -4,8 +4,8 @@
 
 Writes `docs/**` (md, txt, pdf), `acl.yaml`, `questions.jsonl`, `unanswerable.jsonl` and `oracle.json`.
 Deterministic: the same spec always produces byte-identical text files. It also validates the spec: no unanswerable
-term may occur in the corpus, and every canary and every sensitive title must
-occur in exactly one document, or leak checks would report false positives.
+term may occur in the corpus, and every canary and every sensitive title must occur in exactly one document, or
+leak checks would report false positives.
 """
 
 from __future__ import annotations
