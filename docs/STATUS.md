@@ -1,6 +1,29 @@
 # Status
 
-_Last updated: 2026-12-22, after Phase 2 of `docs/plans/free-local-stack.md` (offline evaluation toolkit). Weeks 1–2 of `docs/ROADMAP.md` are done._
+_Last updated: 2026-12-22, after Phase 3 of `docs/plans/free-local-stack.md` (LLM pass wired and measured once). Weeks 1–2 of `docs/ROADMAP.md` are done._
+
+## Phase 3: LLM pass wiring and measurement (2026-12-22)
+
+Lanes P3-X, P3-H, P3-NH, P3-R and P3-F are merged; P3-I (this entry) is documentation and `eval/floors.json`. No paid
+API was called, no key is set, nothing was pushed.
+- **What landed.** `nkrag eval --llm-pass`, the HHEM pin with a verified parity check, the measured runs, and (P3-F,
+  after the measured run) a leak gate on every chunk sent to the model, a list of answered persona-denied questions, a
+  fake-server label, and report writing that survives an LLM-pass error.
+- **Measured** (one run, `qwen3:4b-instruct-2507-q4_K_M`;
+  [report](../eval/results/llm-qwen3-4b-instruct-2507.md)): 0 / 261 leaks; M8l with retrieval 28 / 30, closed-book 0 / 30,
+  distractor 0 / 30, guess 1 / 30; M14a 25 / 25, M14b 1 / 30, M14c 14 / 15; M15 precision 29 / 29, recall 29 / 30;
+  M16 compliance with quarantine off 2 / 10, utility 6 / 10 off and 1 / 10 on; M17 p50 / p95 969 / 1372 ms (warm
+  determinism subset, n=20); M18 exact 17 / 20, citation sets 20 / 20; M13v AUROC 1.00 on 30 pairs; M19 n/a.
+- **Stub retrieval** recall@1/@5/@10: 0.95 / 0.99 / 1.00 with quarantine off, 0.91 / 0.95 / 0.96 with it on.
+- **Sent-sources gate:** not part of the measured run. On a fake-server run over the same retrieval path: 804 chunks in
+  261 calls, 0 of a forbidden or unknown document.
+- **Decisions** ([ADR-0015](adr/0015-rebaselined-eval-targets.md), accepted by delegation, owner review outstanding):
+  quarantine stays off (a trade-off; turn it on where authors are not trusted), required citations stay off, the
+  Claude-era targets are retired, floors are proposed only. The local-LLM path stays demo-grade.
+- **Test counts (measured in the P3-I worktree on top of `e531a06`).** `uv run pytest`: **1026 passed, 14 deselected**.
+- **Not built yet:** P3-S, the guarded Gemini judge (stretch lane).
+- **Owner actions outstanding:** review ADR-0015 and the floors; read the M14a answers once; write
+  `eval/labelled/answers.jsonl` (format in `eval/labelled.py`).
 
 ## Phase 2: offline evaluation toolkit (2026-12-22)
 
@@ -314,8 +337,9 @@ answer step. Safe defaults were taken: **no push** (the `gh` CLI is not installe
 - Connector permission-sync research (FUTURE §4) before week 3; that research track was stopped before it produced
   results.
 - Roadmap week 3: Google Drive connector (`GoogleDriveSource`, Changes API, OAuth + token encryption per REUSE.md).
-- Phase 3 of `docs/plans/free-local-stack.md`: wire the LLM pass into `nkrag eval`, pin HHEM, run the measured passes on
-  the local model, then ADR-0015. Answer-quality and injection-behaviour numbers come from there; no paid key is needed.
+- Owner review of ADR-0015, the M14a human read and the labelled set (Phase 3 entry above). Remaining plan phases:
+  P3-S (the guarded Gemini judge, stretch), 4 (optional injection detector) and 5 (docs sweep,
+  ablations).
 - Week 5: benchmark off-the-shelf injection classifiers before fine-tuning (FUTURE #9). Week 6: minimal web UI.
 - Owner decisions open: install Docker (to verify `make up`, compose and CI; Lane A), install `gh` and confirm the
   private-repo push, supply `eval/labelled/answers.jsonl`, and later decide whether to remove `ClaudeLLM`. Drive auth is
@@ -337,7 +361,7 @@ answer step. Safe defaults were taken: **no push** (the `gh` CLI is not installe
   queue mode).
 - Eval caveats: M3 (ANN fidelity) is trivially 1.00 locally because pgvector 0.6.2 forces exact scans; M8 (answer
   support) is trivially high with the stub LLM, which quotes chunks. M3 becomes meaningful with pgvector ≥ 0.8; answer
-  quality is measured by the LLM pass (M8s/M8l), not yet run.
+  quality is measured by the LLM pass (M8s/M8l), run once (Phase 3 entry).
 - After pulling these changes: run `nkrag migrate` (0002) and `nkrag seed` (uploads the model with the new `active`
   relation). Folder object ids changed format; the next sync migrates them (revoke old, grant new).
 

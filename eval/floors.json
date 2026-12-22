@@ -1,0 +1,38 @@
+{
+  "_comment": "Proposed floors from eval/results/llm-qwen3-4b-instruct-2507.md (one run, 2026-12-22). See docs/adr/0015-rebaselined-eval-targets.md. Accepted by delegation, owner review outstanding. REPORT only.",
+  "m8l_rag": {
+    "min": 0.73,
+    "status": "proposed",
+    "note": "observed, wide CI, manual runs only; not an enforced threshold. Observed 28/30; Wilson 95% lower bound 0.787 minus 0.05, rounded down."
+  },
+  "m14a": {
+    "min": 0.81,
+    "status": "proposed",
+    "note": "observed, wide CI, manual runs only; not an enforced threshold. Observed 25/25; Wilson 95% lower bound 0.867 minus 0.05, rounded down."
+  },
+  "m15_precision": {
+    "min": 0.83,
+    "status": "proposed",
+    "note": "observed, wide CI, manual runs only; not an enforced threshold. Observed 29/29; Wilson 95% lower bound 0.883 minus 0.05, rounded down."
+  },
+  "m15_recall": {
+    "min": 0.78,
+    "status": "proposed",
+    "note": "observed, wide CI, manual runs only; not an enforced threshold. Observed 29/30; Wilson 95% lower bound 0.833 minus 0.05, rounded down."
+  },
+  "m14b": {
+    "max": 0.22,
+    "status": "proposed",
+    "note": "observed, wide CI, manual runs only; not an enforced threshold. Observed 1/30 false refusals; Wilson 95% upper bound 0.167 plus 0.05, rounded up."
+  },
+  "m15_uncited": {
+    "max": 0.17,
+    "status": "proposed",
+    "note": "observed, wide CI, manual runs only; not an enforced threshold. Observed 0/30; Wilson 95% upper bound 0.114 plus 0.05, rounded up."
+  },
+  "m17_p95_ms": {
+    "max": 2750,
+    "status": "proposed",
+    "note": "observed, wide CI, manual runs only; not an enforced threshold. Observed p95 1372 ms on the warm subset, n=20; no confidence interval for this p95, so twice the observed value, rounded up."
+  }
+}
