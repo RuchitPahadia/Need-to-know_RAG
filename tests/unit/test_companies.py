@@ -129,7 +129,7 @@ async def test_everyone_nobody_and_problems_that_block(tmp_path: Path) -> None:
         ("many", f"users: [{', '.join(f'u{i}' for i in range(26))}]\n", "at most 25"),
     ]:
         blocked = await check(company(write(tmp_path / name, acl)))
-        assert not blocked.report.can_load and blocked.checked is None, name
+        assert (blocked.report.can_load, blocked.checked) == (False, None), name
         assert any(expected in p for p in blocked.report.problems), (name, blocked.report.problems)
 
     empty = await check(company(write(tmp_path / "nodocs", docs={})))
@@ -351,7 +351,7 @@ def test_company_yaml_is_display_text_with_limits(tmp_path: Path) -> None:
     assert len(many.warnings) == 1
     for text in ("name: [\n", "- a list\n", "{{x}}: 1\n", "#" * (64 * 1024 + 1)):
         broken = listed(text)
-        assert broken.name == "acme" and len(broken.warnings) == 1 and broken.problem is None, text[:20]
+        assert (broken.name, len(broken.warnings), broken.problem) == ("acme", 1, None), text[:20]
     assert listed('name: "\\ud800"\n').name == "?"
 
 
