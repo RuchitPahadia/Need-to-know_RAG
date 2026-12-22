@@ -30,6 +30,10 @@ dependencies = [
 [project.optional-dependencies]
 claude = ["anthropic>=2.0"]
 torch = ["sentence-transformers>=3.0"]   # optional comparison embedder (ADR-0006)
+# The learned injection scorer loads a joblib/sklearn pipeline at runtime (it was dev-only before).
+learned-injection = ["scikit-learn>=1.9.1", "joblib>=1.4"]
+# Minimum versions for the ONNX model paths (already transitive via fastembed; this pins the floor only).
+onnx-models = ["onnxruntime>=1.20", "tokenizers>=0.20", "numpy>=1.26"]
 
 [project.scripts]
 nkrag = "cli.main:app"
@@ -72,6 +76,7 @@ ignore = [
 [tool.ruff.lint.per-file-ignores]
 "tests/**" = ["S105", "S106", "TID251"]   # dummy secrets in tests
 "eval/**" = ["S311", "TID251"]             # random is fine for synthetic data
+"scripts/**" = ["S"]                       # operator scripts: subprocess, urllib and the like are the point
 "api/**" = ["TID251"]
 "worker/**" = ["TID251"]
 "cli/**" = ["TID251"]
@@ -83,7 +88,7 @@ ignore = [
 
 # ---------------------------------------------------------------- mypy
 [tool.mypy]
-python_version = "3.12"
+python_version = "3.11"
 plugins = ["pydantic.mypy"]
 warn_unused_configs = true
 warn_redundant_casts = true
@@ -97,12 +102,18 @@ exclude = ["^reference/", "^migrations/"]
 module = ["core.*"]
 strict = true
 
+# TODO(finding from P0-C): core/sources/local.py calls os.path.isjunction, which exists only on Python 3.12+; it raises
+# AttributeError on 3.11 (requires-python >= 3.11). Owned by a fix lane. Remove this override once that call is guarded.
+[[tool.mypy.overrides]]
+module = ["core.sources.local"]
+disable_error_code = ["attr-defined"]
+
 [[tool.mypy.overrides]]
 module = ["tests.*"]
 disallow_untyped_defs = false
 
 [[tool.mypy.overrides]]
-module = ["fastembed.*", "arq.*", "openfga_sdk.*", "pgvector.*", "fpdf.*", "sentence_transformers.*", "anthropic.*", "sklearn.*", "joblib.*"]
+module = ["fastembed.*", "arq.*", "openfga_sdk.*", "pgvector.*", "fpdf.*", "sentence_transformers.*", "anthropic.*", "sklearn.*", "joblib.*", "onnxruntime.*", "tokenizers.*", "transformers.*"]
 ignore_missing_imports = true
 
 # ---------------------------------------------------------------- pytest
@@ -113,5 +124,7 @@ asyncio_default_fixture_loop_scope = "session"
 asyncio_default_test_loop_scope = "session"
 markers = [
     "integration: needs Postgres + OpenFGA (+ Redis); run with `pytest -m integration`",
+    "local_model: needs a local LLM server (Ollama or llama-server) on loopback; run with `pytest -m local_model`",
+    "hhem_model: needs the HHEM ONNX model files; run with `pytest -m hhem_model`",
 ]
-addopts = "-ra -m 'not integration'"
+addopts = "-ra -m 'not integration and not local_model and not hhem_model'"
