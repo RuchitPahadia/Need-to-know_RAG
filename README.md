@@ -312,3 +312,7 @@ needs on top: per-document permissions as a first-class part of retrieval, inste
 vector scan. Those patterns are the connector, the queue with retries and backoff, the HNSW schema and tuning, the
 embedding service and the token encryption planned for the Drive connector. [docs/REUSE.md](docs/REUSE.md) maps
 each file that was reused, what changed and why.
+
+## License
+
+[MIT](LICENSE). Models and datasets that the project can download are not included here and keep their own licences.

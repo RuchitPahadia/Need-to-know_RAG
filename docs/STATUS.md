@@ -102,7 +102,7 @@ API was called, no key is set, nothing was pushed.
 3. Hand-label about 40 answers for M19 in `eval/labelled/answers.jsonl` (format in the docstring of `eval/labelled.py`).
 4. Check the hard-coded sha256 values in `scripts/dev_stack.ps1` (OpenFGA, `fga`, the pgserver wheel).
 5. Decide on the deferred Gemini judge (optional).
-6. ~~First push and CI run~~ done 2026-12-23. Open: the repository has no licence file, so others may not reuse the code.
+6. ~~First push, CI run and licence~~ done 2026-12-23 (MIT, `LICENSE`).
 7. If you use the local model daily, watch for 503s: with `LLAMA_ARG_FIT_TARGET=150` the server ran out of GPU memory twice in
    the ablation. The `q8_0` alternative in [WINDOWS.md](WINDOWS.md) leaves more headroom but was not tried in a long run.
 
