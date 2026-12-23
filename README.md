@@ -295,10 +295,11 @@ The walking skeleton is complete (ingestion, permission-aware retrieval, revocat
 From the [free local stack plan](docs/plans/free-local-stack.md), the local model, its measurement and an optional
 second injection detector have landed. The code went through a multi-agent audit ([docs/AUDIT.md](docs/AUDIT.md)).
 
-[CI](https://github.com/RuchitPahadia/Need-to-know_RAG/actions) runs lint, types, all tests and the leak eval on Docker
-services; its first green run was on 2026-12-23. Not yet verified: queue mode end to end, and search through the HNSW index
-at a size where it is used (above 20,000 permitted chunks). Google Drive is designed but stubbed. Claude is an optional, off-by-default remote provider that
-sends authorised chunks to a third party, and it has never been called. Details and known issues are in
+[CI](https://github.com/RuchitPahadia/Need-to-know_RAG/actions) runs lint, types, the unit and integration tests, and
+the leak eval on Docker services; its first green run was on 2026-12-23. Tests that need a real local model are not
+run there. Not yet verified: queue mode end to end, and search through the HNSW index at a size where it is used
+(above 20,000 permitted chunks). Google Drive is designed but stubbed. Claude is an optional, off-by-default remote
+provider that sends authorised chunks to a third party, and it has never been called. Details and known issues are in
 [docs/STATUS.md](docs/STATUS.md); the plan is in [docs/ROADMAP.md](docs/ROADMAP.md), and researched next steps are in
 [docs/FUTURE.md](docs/FUTURE.md).
 
