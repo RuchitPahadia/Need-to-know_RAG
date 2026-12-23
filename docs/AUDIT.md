@@ -159,7 +159,7 @@ Area is `dimension#index` in the audit's raw output.
 | 66 | medium | tests-quality#3 | A delete whose untuple step fails is never retried: OpenFGA tuples and chunk text stay indefinitely, hidden only by the status flag | Fixed |
 | 67 | medium | tests-quality#4 | Gate 1 (pre-filter) is never verified on its own: replacing the filtered search with an unfiltered one survives | Fixed |
 | 68 | medium | tests-quality#5 | OpenFGAAuthz's fail-closed handling of per-item BatchCheck errors has no test; making errored items count as allowed survives the integration suite | Fixed |
-| 69 | medium | tests-quality#6 | The ANN-vs-exact integration test is vacuous: k=5 is at least every user's allowed chunk count, and pgvector 0.6.2 falls back to exact | Open: needs pgvector >= 0.8 (Docker); local stand-in always scans exactly |
+| 69 | medium | tests-quality#6 | The ANN-vs-exact integration test is vacuous: k=5 is at least every user's allowed chunk count, and pgvector 0.6.2 falls back to exact | Partly fixed 2026-12-23: CI runs the HNSW query on pgvector 1.0, and the test now compares scores (it failed on ties). Open: 13 chunks are too few to show that the planner uses the index |
 | 70 | medium | tests-quality#7 | The sample corpus is 8 single-chunk docs, which makes several invariant and retrieval tests weak or vacuous | Fixed |
 | 71 | medium | tests-quality#8 | T10 auth tests are missing (wrong audience, wrong issuer, missing exp), and the 'wrong key' case is also a wrong-audience token | Fixed |
 | 72 | medium | tests-quality#9 | T7 log and error leakage tests cover only the query and revoke paths; content in ingest logs, stored job errors or 500 bodies survives | Fixed |

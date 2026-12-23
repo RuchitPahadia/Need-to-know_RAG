@@ -134,7 +134,7 @@ not been run.
 | Query latency p95 (stub) | ≤ 400 ms | same |
 | Injection classifier precision / recall (week 5) | ≥ 0.95 / ≥ 0.90 on held-out set; regex baseline reported for comparison. Measured 0.956 / 0.833 on 78 injections and 95 clean texts, so the recall target was missed | `classifier/RESULTS.md` |
 | Answer support (key-fact match, local model) | The earlier M8 target is retired (accepted by delegation, owner review outstanding). Report only; [ADR-0015](adr/0015-rebaselined-eval-targets.md) proposes floors that are not enforced | `eval/results/llm-*.md` |
-| Test suite | green in CI (configured, never run on GitHub); core coverage ≥ 85% | Local `uv run pytest` until CI runs |
+| Test suite | green in CI (first green run 2026-12-23); core coverage ≥ 85% (not measured in CI) | GitHub Actions, `.github/workflows/ci.yml` |
 
 ## 8. Assumptions and open questions
 

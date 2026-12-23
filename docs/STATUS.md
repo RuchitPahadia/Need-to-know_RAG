@@ -3,6 +3,21 @@
 _Last updated: 2026-12-23. Before that, Phase 5, the last phase of `docs/plans/free-local-stack.md` (the optional Gemini judge
 lane, P3-S, is deferred and not built). Weeks 1–2 of `docs/ROADMAP.md` are done. The demo page from week 6 (below) was added afterwards._
 
+## First push and first CI runs (2026-12-23)
+
+`main` is on GitHub: https://github.com/RuchitPahadia/Need-to-know_RAG (public). Lane branches are local only.
+- **Before the push:** every file version reachable from `main` was scanned for secrets; only test placeholders were found.
+- **First run failed** in one integration test, `test_exact_and_hnsw_paths_agree`. It had only ever compared exact search with
+  itself (pgvector 0.6.2) and required equal chunk ids, although many chunks tie on score with the hash embedder. It now
+  requires equal scores, and equal ids above the lowest score. Retrieval code did not change.
+- **Second run is green** ([run](https://github.com/RuchitPahadia/Need-to-know_RAG/actions/runs/51312414319)): lint, types, unit tests, authorization model, and on
+  the Docker services (Postgres 17, pgvector 1.0.0, OpenFGA v1.23.1) 16 integration tests and the eval: 0 leaks / 1508,
+  sensitivity 30 / 30, recall@5 0.99, revocation 25 / 25, side channel p = 0.06 (a warning below 0.05, not a failure).
+- **What this does not show:** search through the HNSW index at scale. The eval corpus is far below
+  `exact_scan_max_chunks` (20,000), so its searches stay exact; "HNSW available" in the report means supported, not used.
+- **CI changes:** `setup-uv` pinned to an existing version; a failing test no longer skips the leak eval; test and eval results
+  are published as annotations, readable without signing in.
+
 ## Demo page: several companies, one folder each (2026-12-23)
 
 `nkrag demo` lists the bundled sample and every folder in `companies/` ([plan](plans/companies.md),
@@ -87,7 +102,7 @@ API was called, no key is set, nothing was pushed.
 3. Hand-label about 40 answers for M19 in `eval/labelled/answers.jsonl` (format in the docstring of `eval/labelled.py`).
 4. Check the hard-coded sha256 values in `scripts/dev_stack.ps1` (OpenFGA, `fga`, the pgserver wheel).
 5. Decide on the deferred Gemini judge (optional).
-6. First push and CI run (no git remote is configured; the CI workflow has never run).
+6. ~~First push and CI run~~ done 2026-12-23. Open: the repository has no licence file, so others may not reuse the code.
 7. If you use the local model daily, watch for 503s: with `LLAMA_ARG_FIT_TARGET=150` the server ran out of GPU memory twice in
    the ablation. The `q8_0` alternative in [WINDOWS.md](WINDOWS.md) leaves more headroom but was not tried in a long run.
 
@@ -445,7 +460,7 @@ answer step. Safe defaults were taken: **no push** (the `gh` CLI is not installe
 - `nkrag eval` end to end (above); it runs in its own `nkrag_eval` database and a throwaway OpenFGA store.
 - Migration `0002` applied to the existing `nkrag` database (backfilled) and round-tripped down/up on `nkrag_test`.
 - Operator path: `nkrag seed` → `nkrag serve` → curl as farah / hana / iris, an undeclared user (403), no token (401).
-- **Not verified:** `docker compose` and the `make up` fix (no Docker on the dev machine), the CI workflow (not pushed),
+- **Not verified:** the `make` commands (no `make` on the dev machine; `docker compose` and CI ran on 2026-12-23, see the top),
   Redis/arq queue mode end to end (dispatcher and job lifecycle are unit-tested with fakes), the HNSW branch (pgvector 0.6.2 has no iterative scans, so the code
   always scans exactly there; the "exact vs HNSW agree" test is only meaningful on pgvector ≥ 0.8).
 

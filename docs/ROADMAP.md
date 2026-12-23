@@ -5,8 +5,8 @@
 | Last updated | 2026-12-22 |
 | Current position | Weeks 1–2 done. Week 3 is blocked on connector research. Weeks 4 and 5 were delivered in a changed, local-only form ([plan](plans/free-local-stack.md)). Week 6 is not started |
 
-Each week is meant to end with a tagged commit, a green CI run and an updated `docs/STATUS.md`. CI is configured but has
-never run on GitHub, so no week has met that part. "Exit criteria" are checked by tests or eval numbers, not by inspection.
+Each week is meant to end with a tagged commit, a green CI run and an updated `docs/STATUS.md`. CI first ran
+on GitHub on 2026-12-23, after the work of weeks 1, 2, 4 and 5, so no week was closed with a green run at the time. "Exit criteria" are checked by tests or eval numbers, not by inspection.
 
 ## Week 1: Foundation and walking skeleton (ingest side)
 **Milestone:** documents from a local folder are parsed, chunked, embedded, stored, and their ACLs mirrored into OpenFGA.

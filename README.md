@@ -140,8 +140,9 @@ accepted by delegation and the owner's review is outstanding
 
 ## Quickstart
 
-Two ways to start the services. **The Docker path below has not been run**: the project was developed without Docker.
-The path that has been run is [Windows without Docker or `make`](#windows-without-docker-or-make).
+Two ways to start the services. The project was developed on [Windows without Docker or `make`](#windows-without-docker-or-make).
+CI starts the same Docker services on Linux and runs the migrations, the integration tests and the eval on them; the
+`make` commands themselves and `make seed` have not been run.
 
 With Docker, [uv](https://docs.astral.sh/uv/) and make:
 
@@ -294,8 +295,9 @@ The walking skeleton is complete (ingestion, permission-aware retrieval, revocat
 From the [free local stack plan](docs/plans/free-local-stack.md), the local model, its measurement and an optional
 second injection detector have landed. The code went through a multi-agent audit ([docs/AUDIT.md](docs/AUDIT.md)).
 
-Not yet verified: `docker compose`; CI, which has never run on GitHub; queue mode end to end; and the HNSW path, which
-needs pgvector ≥ 0.8. Google Drive is designed but stubbed. Claude is an optional, off-by-default remote provider that
+[CI](https://github.com/RuchitPahadia/Need-to-know_RAG/actions) runs lint, types, all tests and the leak eval on Docker
+services; its first green run was on 2026-12-23. Not yet verified: queue mode end to end, and search through the HNSW index
+at a size where it is used (above 20,000 permitted chunks). Google Drive is designed but stubbed. Claude is an optional, off-by-default remote provider that
 sends authorised chunks to a third party, and it has never been called. Details and known issues are in
 [docs/STATUS.md](docs/STATUS.md); the plan is in [docs/ROADMAP.md](docs/ROADMAP.md), and researched next steps are in
 [docs/FUTURE.md](docs/FUTURE.md).
