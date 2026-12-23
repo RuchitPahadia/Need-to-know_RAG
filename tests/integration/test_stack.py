@@ -31,6 +31,7 @@ from core.services import Services, assemble
 from core.sources.local import LocalFolderSource
 from core.store_pg import PgStore
 from core.tokens import mint
+from core.types import ChunkHit
 from tests.conftest import ALL_SAMPLE_DOCS, CANARIES, SAMPLE, SAMPLE_ALLOWED, make_settings
 
 pytestmark = pytest.mark.integration
@@ -134,7 +135,21 @@ async def test_list_objects_matches_the_oracle(stack: Services) -> None:
         assert {path_of(d) for d in viewable.ids} == allowed, user
 
 
+def _assert_same_ranking(exact: list[ChunkHit], ann: list[ChunkHit]) -> None:
+    """Same scores, and the same chunks wherever the score decides.
+
+    The hash embedder gives many chunks exactly the same score. When such a tie straddles the cut-off, either chunk is
+    a correct answer: the exact query breaks ties by id, the HNSW query does not. So ids are compared above the lowest
+    score only.
+    """
+    assert sorted(h.score for h in ann) == pytest.approx(sorted(h.score for h in exact), abs=1e-6)
+    if exact:
+        cut = min(h.score for h in exact) + 1e-6
+        assert {h.chunk_id for h in ann if h.score > cut} == {h.chunk_id for h in exact if h.score > cut}
+
+
 async def test_exact_and_hnsw_paths_agree() -> None:
+    """Only meaningful on pgvector >= 0.8: older versions always take the exact path, so both sides are the same."""
     exact_svc, settings = await _open()
     await exact_svc.ingest.sync(LocalFolderSource(SAMPLE))
     ann_store = await PgStore.open(DATABASE_URL, ef_search_min=100, exact_scan_max_chunks=0)  # forces HNSW
@@ -144,7 +159,7 @@ async def test_exact_and_hnsw_paths_agree() -> None:
             for q in PROBES:
                 a = await exact_svc.retriever.retrieve(user, q, 5)
                 b = await ann_svc.retriever.retrieve(user, q, 5)
-                assert {h.chunk_id for h in a.hits} == {h.chunk_id for h in b.hits}
+                _assert_same_ranking(a.hits, b.hits)
     finally:
         await exact_svc.authz.close()  # type: ignore[attr-defined]
         await exact_svc.store.close()  # type: ignore[attr-defined]

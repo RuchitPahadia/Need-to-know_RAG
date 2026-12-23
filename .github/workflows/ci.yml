@@ -84,10 +84,29 @@ jobs:
           enable-cache: true
       - run: uv sync --locked
       - run: docker compose -f infra/docker-compose.yml up -d --wait
-      - run: uv run nkrag migrate
-      - run: uv run pytest -m integration
+      - name: Migrate
+        id: migrate
+        run: uv run nkrag migrate
+      # `shell: bash` turns on pipefail, so `tee` cannot hide a failing exit code.
+      - name: Integration tests
+        shell: bash
+        run: uv run pytest -m integration | tee pytest-integration.log
+      # Runs even when a test above failed: a leak must never be hidden behind an unrelated failure.
       - name: Eval (fails on any leak, M4, M7 or M12 failure)
-        run: uv run nkrag eval --side-channel 100
+        if: ${{ !cancelled() && steps.migrate.outcome == 'success' }}
+        shell: bash
+        run: uv run nkrag eval --side-channel 100 | tee eval.log
+      # Job logs need a GitHub sign-in; annotations do not. All data in them is synthetic.
+      - name: Summarise results as annotations
+        if: ${{ !cancelled() }}
+        run: |
+          note() {
+            [ -s "$2" ] || return 0
+            body=$(grep -E "$3" "$2" | cut -c1-300 | head -40 | sed 's/%/%25/g' | awk '{printf "%s%%0A", $0}')
+            echo "::notice title=$1::${body:-no matching lines}"
+          }
+          note "Integration tests" pytest-integration.log '^(FAILED|ERROR|E  )|(passed|failed|error).* in '
+          note "Eval" eval.log '^(PASS|FAIL|WARN|REPORT) '
       - name: Upload eval report
         if: always()
         uses: actions/upload-artifact@v4
